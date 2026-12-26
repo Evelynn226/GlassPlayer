@@ -4,7 +4,7 @@
 <h1 align="center">GlassPlayer</h1>
 <p align="center">
   A local video player for Windows built with Rust and libmpv.<br>
-  Your desktop colors show through the glass controls. Your video plays edge to edge.
+  hardware decoding, native HDR, Dolby Vision tone mapping, and optional NVIDIA RTX upscaling, Video HDR, and frame generation.
 </p>
 <p align="center">
   <a href="./README.md">简体中文</a> · <strong>English</strong>
