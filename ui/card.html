@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"
+  />
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    html {
+      --bg: #0a1311a6;
+      --fg: #f2f5f4;
+      --muted: #cfdbd6;
+      --green: #65e6b8;
+      --line: #ffffff23;
+
+      color: var(--fg);
+      font:
+        14px "Segoe UI",
+        "Microsoft YaHei UI",
+        sans-serif;
+      color-scheme: dark;
+    }
+    html.light {
+      --bg: #f6ffface;
+      --fg: #14201e;
+      --muted: #50625b;
+      --green: #008760;
+      --line: #1113;
+      color-scheme: light;
+    }
+    html.solid {
+      --bg: #131515;
+    }
+    html.solid.light {
+      --bg: #fafbf9;
+    }
+    body {
+      background:
+        linear-gradient(125deg, #ffffff0e, transparent 60%), var(--bg);
+      box-shadow: inset 0 1px 0 #ffffff15;
+      margin: 0;
+      border: 1px solid var(--line);
+      border-radius: 11px;
+      height: 100vh;
+      overflow: hidden;
+    }
+    article {
+      padding: 10px 13px;
+      line-height: 1.55;
+      font-weight: 500;
+      max-height: 100%;
+      overflow-y: auto;
+      scrollbar-width: thin;
+      scrollbar-color: var(--line) transparent;
+    }
+    header,
+    .row {
+      display: flex;
+      gap: 9px;
+      align-items: center;
+      justify-content: space-between;
+    }
+    header {
+      gap: 4px;
+    }
+    strong {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      flex: 1;
+      font-size: 1.09rem;
+    }
+    button {
+      border: 0;
+      background: transparent;
+      color: inherit;
+      padding: 4px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      border-radius: 5px;
+      font: inherit;
+    }
+    button:hover {
+      background: var(--line);
+    }
+    svg {
+      width: 1.33rem;
+      height: 1.33rem;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    #summary {
+      font-size: 0.94rem;
+      margin: 4px 0;
+    }
+    #badge,
+    #fps,
+    footer svg {
+      color: var(--green);
+    }
+    #badge {
+      font-size: 0.94rem;
+      font-weight: 600;
+    }
+    #details {
+      margin-top: 11px;
+      border-top: 1px solid var(--line);
+      padding-top: 7px;
+      font-size: 0.94rem;
+    }
+    #details .row {
+      padding: 3px 0;
+      font-variant-numeric: tabular-nums;
+    }
+    span {
+      flex-shrink: 0;
+      color: var(--muted);
+    }
+    b {
+      text-align: right;
+      overflow-wrap: anywhere;
+      font-weight: 500;
+    }
+    footer {
+      margin-top: 7px;
+    }
+    details {
+      margin-top: 5px;
+    }
+    summary {
+      cursor: pointer;
+      color: var(--muted);
+      padding: 3px 0;
+    }
+    summary:hover {
+      color: var(--green);
+    }
+    footer button {
+      padding-left: 0;
+    }
+    .fold #details {
+      display: none;
+    }
+    .fold #fold svg {
+      transform: rotate(180deg);
+    }
+  </style>
+  <body>
+    <article>
+      <div id="inner">
+        <header>
+          <strong></strong>
+          <button id="fold" title="收起或展开">
+            <svg viewBox="0 0 24 24"><path d="m4 16 8-8 8 8" /></svg>
+          </button>
+          <button id="close" title="关闭 (I)">
+            <svg viewBox="0 0 24 24"><path d="m5 5 14 14M5 19 19 5" /></svg>
+          </button>
+        </header>
+        <div id="summary"></div>
+        <div class="row" id="badge">
+          <div></div>
+          <div></div>
+        </div>
+        <div id="details">
+          <div id="rows"></div>
+          <details>
+            <summary>更多参数</summary>
+            <div id="extra"></div>
+          </details>
+          <footer>
+            <button id="reveal">
+              <svg viewBox="0 0 24 24">
+                <path d="M3 19V5h7l3 3h7v2M3 19l3-8h16l-3 8Z" /></svg
+              >在文件夹中显示
+            </button>
+          </footer>
+        </div>
+      </div>
+    </article>
+    <script>
+      const $ = (s) => document.querySelector(s),
+        send = (op, value) =>
+          window.ipc.postMessage(JSON.stringify({ op, value }));
+      let last = "",
+        lastHeight = 0;
+      function fit() {
+        const h = Math.ceil(
+          ($("#inner").getBoundingClientRect().height + 23) * devicePixelRatio,
+        );
+        if (h !== lastHeight) {
+          lastHeight = h;
+          send("cardHeight", h);
+        }
+      }
+      function draw(d) {
+        const { fps, drops, ...base } = d;
+        const signature = JSON.stringify(base);
+        if (last !== signature) {
+          last = signature;
+          document.documentElement.classList.toggle("light", !d.dark);
+          document.documentElement.classList.toggle("solid", !d.glass);
+          document.documentElement.style.fontSize = d.size + "px";
+          document.documentElement.style.fontFamily =
+            '"' +
+            d.font.replaceAll('"', "") +
+            '","Microsoft YaHei UI",sans-serif';
+          $("strong").textContent = d.name;
+          $("strong").title = d.path;
+          $("#summary").textContent = d.summary;
+          $("#badge").firstElementChild.textContent = d.badge;
+          $("#badge").lastElementChild.textContent = d.index;
+          $("#rows").replaceChildren();
+          $("#extra").replaceChildren();
+          let parent = $("#rows");
+          for (const [label, value, id] of d.rows) {
+            if (label === "视频格式" || label === "像素格式")
+              parent = $("#extra");
+            const row = document.createElement("div");
+            row.className = "row";
+            const left = document.createElement("span"),
+              right = document.createElement("b");
+            left.textContent = label;
+            right.textContent = value;
+            if (id) right.id = id;
+            row.append(left, right);
+            parent.append(row);
+          }
+          lastHeight = 0;
+        }
+        $("#fps").title =
+          "滤镜输出时间戳估算值，计入倍速。实际显示还受刷新率和丢帧影响。";
+        $("#fps").textContent = fps;
+        $("#drops").textContent = drops;
+        fit();
+      }
+      $("#fold").onclick = () => {
+        document.body.classList.toggle("fold");
+        fit();
+        send("cardAction", "focus");
+      };
+      $("#close").onclick = () => send("cardAction", "close");
+      $("#reveal").onclick = () => send("cardAction", "reveal");
+      document.onkeydown = (e) => {
+        e.preventDefault();
+        send("cardKey", {
+          key: e.key,
+          ctrlKey: e.ctrlKey,
+          shiftKey: e.shiftKey,
+          altKey: e.altKey,
+        });
+      };
+      new ResizeObserver(fit).observe($("#inner"));
+      send("cardReady");
+    </script>
+  </body>
+</html>

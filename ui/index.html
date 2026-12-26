@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN" class="opening"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:"><style>/*css*/</style></head>
+<body>
+<svg style="display:none" xmlns="http://www.w3.org/2000/svg"><defs id="symbols"></defs></svg>
+<header>
+ <strong><!--icon-->GlassPlayer</strong>
+ <div class="tools">
+ <button data-a="open" title="打开文件 (Ctrl+O)" data-i="folder"></button>
+ <button data-a="history" title="播放历史 (H)" data-i="history"></button>
+ </div>
+ <div id="title"></div>
+ <div class="tools">
+ <button data-a="info" title="视频信息 (I)" data-i="info"></button>
+ <button data-a="pin" title="窗口置顶" data-i="pin"></button>
+ <button data-a="theme" title="切换主题" data-i="sun"></button>
+ <button data-a="settings" title="设置 (Ctrl+,)" data-i="sliders"></button>
+ </div>
+ <div class="win"><button data-a="min" title="最小化" data-i="min"></button><button data-a="max" title="最大化" data-i="max"></button><button data-a="quit" title="关闭" data-i="close"></button></div>
+</header>
+<main>
+<section id="stage">
+ <div id="empty">
+ <svg id="waves" preserveAspectRatio="none" viewBox="0 0 1200 540"><defs><linearGradient id="wave"><stop stop-color="#30ceaf"/><stop offset=".32" stop-color="#5af5b2"/><stop offset=".5" stop-color="#5af5b2" stop-opacity=".08"/><stop offset=".68" stop-color="#48dfae"/><stop offset="1" stop-color="#00acc5"/></linearGradient></defs><g fill="none" stroke="url(#wave)" stroke-width=".85"></g></svg>
+ <div id="intro">
+ <div id="mark"><!--icon--></div>
+ <button id="choose" data-a="open" data-i="folder">打开视频</button>
+ <p>或拖入视频和文件夹</p>
+ </div>
+ </div>
+</section>
+<aside hidden><div class="panelHead"><h2></h2><button data-a="dismiss" title="收起" data-i="close"></button></div><div id="content"></div></aside>
+</main>
+<footer>
+ <div id="timeline"><input id="seek" type="range" aria-label="进度" value="0" max="1000" step="any"><output id="tip" hidden></output></div>
+ <div id="bar">
+ <div class="cluster left">
+ <button data-a="mute" title="静音 (M)" data-i="volume"></button><input id="volume" max="100" min="0" aria-label="音量" type="range" value="70">
+ <span class="clock"><b id="now">00:00</b><span>/</span><span id="end">00:00</span></span>
+ </div>
+ <div class="cluster mid">
+ <button data-a="mode" title="顺序播放" data-i="order"></button>
+ <button data-a="prev" title="上一个 (PageUp)" data-i="prev"></button>
+ <button data-a="play" title="播放 / 暂停 (空格)" data-i="play"></button>
+ <button data-a="next" title="下一个 (PageDown)" data-i="next"></button>
+ <button data-a="stop" title="停止 (S)" data-i="stop"></button>
+ </div>
+ <div class="cluster right">
+ <select id="rate" aria-label="播放速度" title="播放速度"></select>
+ <button data-a="tracks" title="音轨和字幕 (T)" data-i="cc"></button>
+ <button data-a="queue" title="播放列表 (L)" data-i="list"></button>
+ <button data-a="full" title="全屏 (F)" data-i="full"></button>
+ </div>
+ </div>
+ <div id="toast" hidden></div>
+</footer>
+<div id="edges"></div><script>/*js*/</script></body></html>
+

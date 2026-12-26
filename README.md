@@ -1,0 +1,189 @@
+<p align="center">
+  <img src="assets/app.png" width="88" alt="GlassPlayer">
+</p>
+<h1 align="center">GlassPlayer</h1>
+<p align="center">
+  用 Rust 和 libmpv 编写的 Windows 本地视频播放器。<br>
+  让桌面的颜色透过玻璃面板，让视频铺到窗口边缘。
+</p>
+<p align="center">
+  <strong>简体中文</strong> · <a href="./README.en.md">English</a>
+</p>
+<p align="center">
+  <a href="https://github.com/Evelynn226/GlassPlayer/releases"><strong>下载 Windows x64 安装版</strong></a> ·
+  <a href="#播放列表">播放列表</a> ·
+  <a href="#玻璃效果">玻璃效果</a> ·
+  <a href="#画面与色彩">画面与色彩</a> ·
+  <a href="#快捷键">快捷键</a> ·
+  <a href="#从源码构建">从源码构建</a>
+</p>
+
+![GlassPlayer 深色模式，窗口内正在播放晨光中的湖面与帆船，底部为薄荷绿播放控制栏](docs/images/playback.webp)
+
+把视频或整季剧集拖进窗口，双击画面就能全屏。将鼠标移到屏幕底边可唤出控制栏，按 **Esc** 退出。中途关掉播放器也没关系，GlassPlayer 会记住每个文件的进度，以及窗口上次的大小和位置。
+
+## 项目初衷
+
+>以图片查看器为例，市面上始终没有一款真正让我满意的软件。
+开源软件往往对 AVIF、JXL 等新一代图像格式的支持不够完善，尤其缺乏对 HDR 显示特性的完整支持。同时，部分软件在界面设计、交互细节和动画流畅度上也不尽如人意，还堆砌了许多日常高频使用中并不需要的功能。
+另一方面，一些闭源商业软件虽然具备不错的 HDR 显示能力，却让我难以接受其封闭的生态和收费模式。
+因此，我决定尝试使用 Rust，从零开始重新打造一系列自己高频使用的软件。
+我的理念很简单：不追求大而全，不盲目堆砌功能，只保留真正高频、实用的核心需求。 把更多精力放在性能、交互、视觉设计和细节打磨上。
+我希望做出来的软件足够简洁、足够流畅、足够美观。
+少一些不必要的功能，多一些恰到好处的体验。
+
+🎉新项目已完成，欢迎体验 PDF、MD、EPUB三合一阅读器 https://github.com/Evelynn226/GlassReader
+
+## 开始使用
+
+1. 从 [Releases](https://github.com/Evelynn226/GlassPlayer/releases) 获取安装程序。0.3.0 版的文件名为 `GlassPlayer-0.3.0-Setup-x64.exe`。
+2. 选择当前账户可写的安装目录，例如 `D:\GlassPlayer`。安装无需管理员权限，也无需额外安装编解码器包。
+3. 按 **Ctrl + O** 打开视频，也可以拖入文件或文件夹。按 **T** 切换音轨、选择字幕或加载本地字幕。
+
+支持 Windows 10 2004（内部版本 19041）及以上的 x64 系统，推荐 Windows 11。请确保已安装 [WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/) 和近期显卡驱动。普通播放无需 NVIDIA 显卡。
+
+## 播放列表
+
+按 **L** 打开列表。把几个文件夹一起拖进来，或点「＋ 文件夹」继续添加。每个文件夹都有单独的标签，浏览另一个文件夹时，当前视频会继续播放。
+
+![深色播放列表，山与湖、旅行日记和短片分为独立标签，六段视频配有缩略图、时长和编码信息](docs/images/playlist.webp)
+
+- **找片段。** 打开「缩略图」就能按画面找视频。列表会按需读取时长、分辨率、帧率、编码和文件大小。关闭标签会从列表移除这个文件夹，磁盘上的文件会保留。
+- **接着看。** 按 **H** 打开历史记录。进度按文件路径保存，移动或重命名后会视为新文件。距离开头或结尾不足约 2 秒时从头播放。
+- **换播放顺序。** 点击底栏的播放模式按钮，可在顺序播放、列表循环、单个循环和随机播放之间切换。
+
+## 玻璃效果
+
+[rf-glass](https://github.com/gelenmedya/rustyfiles/tree/63fc05072b71a05a74ba8441cfd3857201500262/crates/rf-glass) 实时渲染窗口背后的桌面。视频由 libmpv 在独立的 D3D11 窗口中绘制，调节玻璃的饱和度或色调浓度不会改变影片颜色。宽高比不同时会保留黑边，画面不会被拉伸或裁切。
+
+![浅色主题下的蓝色湖景，右侧设置面板可以切换主题、字体和字号，并调节四项玻璃参数](docs/images/appearance.webp)
+
+按 **Ctrl + ,** 打开设置，在「外观」选择深色或浅色模式、系统字体和字号。上图使用磨砂度 **52**、折射度 **80**、饱和度 **69**、色调浓度 **48**。
+
+| 想要的效果 | 建议调整 |
+| --- | --- |
+| 减少桌面文字对列表的干扰 | 提高磨砂度，适当提高色调浓度 |
+| 让壁纸的色彩更明显 | 降低色调浓度，提高饱和度 |
+| 加强玻璃边缘的弯折感 | 提高折射度 |
+| 使用纯色背景 | 关闭「rf-glass」，停止玻璃背景的桌面捕获 |
+
+## 跳转与倍速
+
+**快速找场景，精确看细节。** 默认点击进度条会跳到附近的关键帧，按 **← / →** 会精确后退或前进 5 秒。遇到关键帧相隔很远的视频，按住 **Shift** 再点击进度条即可按时间定位。按住 **Shift** 再按方向键则临时使用快速定位。
+
+可以在「设置 → 跳转」分别设置前进和后退的秒数（1–600 秒）。例如，看课程时可以把后退设为 3 秒，前进设为 15 秒。
+
+**为常用速度分配按键。** 在「设置 → 倍速 → 固定倍速」添加 **0.25×–4×** 的任意倍速，步进为 0.01。点击右侧按钮录入组合键，按 **Esc** 取消，按 **Delete** 清除。播放时启用音调校正。默认按 **V** 在原速和 2× 之间切换。
+
+## 画面与色彩
+
+按 **I** 打开左上角的视频信息卡，展开「更多参数」可查看音视频参数和滤镜。想确认硬解是否生效，可以查看「解码器」。想了解插帧效果，可以对比「源帧率」与「当前帧率」。
+
+<p align="center">
+  <img src="docs/images/info.webp" width="760" alt="视频信息卡局部，显示源帧率、当前帧率、显示输出、D3D11 硬解与丢帧数">
+</p>
+
+「当前帧率」根据滤镜输出时间戳和播放速度估算。实际显示还受丢帧、屏幕刷新率和系统合成影响。
+
+### 支持格式
+
+| 类型 | 支持示例 |
+| --- | --- |
+| 常用封装 | MP4、MKV、WebM、MOV、M4V、AVI、FLV、WMV、TS、M2TS、MPEG、VOB、OGV、RMVB |
+| 视频编码 | H.264 / AVC、H.265 / HEVC、VP8、VP9、AV1 |
+| 外挂字幕 | SRT、ASS、SSA、VTT、SUB、IDX、SUP，可自动查找同名字幕或直接拖入 |
+
+默认优先使用 D3D11 硬件解码。编码、位深、色度采样或分辨率超出显卡能力时可回退到软件解码。遇到画面异常，可在「设置 → 播放与输出」尝试「D3D11 回读」或「软件解码」。
+
+`.mpv` 和 `.mvp` 文件按内容识别。部分 `.mvp` 是剪辑工程，需要在原软件中导出为视频。加密或受 DRM 保护的内容不在支持范围内。
+
+### HDR 与 Dolby Vision
+
+默认使用「适配显示器」。在「设置 → 播放与输出 → HDR」中可切换输出方式。
+
+- **原生 HDR 输出** 需要先开启 Windows HDR，并确保显示器和整条输出链路支持 HDR。播放器会向显示端提供片源色彩空间和静态元数据提示。
+- **映射到 SDR** 适用于普通显示器，可将高光压缩到 SDR 的显示范围。
+- **Dolby Vision** 由 FFmpeg 和 libplacebo 读取支持的 RPU 动态元数据并映射到目标显示设备。该路径不透传 Dolby Vision 信号，也不保证完整重建双层 FEL。优先保留动态元数据时，建议关闭 RTX 后处理和插帧。
+
+### NVIDIA 视频增强
+
+在「设置 → 增强」中分别启用，三项默认均关闭。具体效果取决于显卡、驱动设置和片源。
+
+| 选项 | 用途 |
+| --- | --- |
+| 视频超分辨率 · VSR | 请求 NVIDIA 对视频进行超分辨率处理，目标为宽高各放大两倍 |
+| RTX 视频 HDR | 将 SDR 视频转换为 HDR，原生 HDR 视频无需开启 |
+| NVIDIA VFG 插帧 | 使用兼容的 RTX 40 / 50 系列显卡生成中间帧，支持 2×–8× 或按刷新率自动选择倍率 |
+
+<details>
+<summary><strong>按需下载 VFG 和设置插帧条件</strong></summary>
+
+1. 在「NVIDIA VFG 插帧」下点「下载」，阅读[许可说明](licenses/NVIDIA-VFG.txt)，选择「同意并启用」。程序从 NVIDIA 官方分发源下载约 **179.1 MiB**，逐个校验 SHA-256。安装后约占 **204 MiB**，建议预留 500 MiB 临时空间。
+2. 默认对帧率不超过屏幕刷新率一半、分辨率不超过 4K 的视频使用 2× 插帧。也可以指定帧率和分辨率上限，或让程序按屏幕刷新率或其一半选择最高可用整数倍率，最高 8×。刷新率低于 100 Hz 时，半刷新率选项按完整刷新率计算。
+3. 播放时查看「正在插帧」或跳过原因。首次载入模型和精确跳转可能有短暂停顿，出现丢帧可降低倍率。
+
+组件位于安装目录下的 `Components\VFG-1.3.1`，再次开启无需重新下载。无需 Python、PyTorch 或 CUDA Toolkit。普通播放、VSR 和 RTX 视频 HDR 均不会触发这项下载。
+
+</details>
+
+## 快捷键
+
+| 操作 | 默认按键 |
+| --- | --- |
+| 打开视频 / 设置 | `Ctrl + O` / `Ctrl + ,` |
+| 播放或暂停 / 停止 / 静音 | `空格` / `S` / `M` |
+| 后退或前进 / 调节音量 | `←` `→` / `↑` `↓` |
+| 临时切换快速与精确定位 | `Shift` + 点击进度条或按 `←` `→` |
+| 上一个 / 下一个 | `Page Up` / `Page Down` |
+| 上一帧 / 下一帧 | `,` / `.` |
+| 降速 / 加速 / 恢复原速 | `[` / `]` / `Backspace` |
+| 原速与指定倍速切换 | `V` |
+| 视频信息 / 音轨和字幕 | `I` / `T` |
+| 播放列表 / 播放历史 | `L` / `H` |
+| 全屏 / 收起面板或退出全屏 | 双击画面、`F` 或 `F11` / `Esc` |
+
+## Windows 集成
+
+- **右键菜单与默认应用。** 安装后右键视频选择「在 GlassPlayer 中打开」。Windows 11 上可查看「显示更多选项」。要按扩展名关联，在「设置 → 系统」点击「注册并设置默认应用」，然后在 Windows 中确认。
+- **资源管理器缩略图。** 开启「视频缩略图」，在资源管理器中切换到「中等图标」或「大图标」视图。它与播放列表缩略图相互独立。移动安装目录前请关闭该选项，以恢复原处理器。
+- **更新与数据。** 默认启动时检查 GitHub 正式版，有新版时设置按钮会显示绿点，由你决定是否下载安装。可在设置底部关闭自动检查。偏好、列表、历史和窗口位置保存在 `%LOCALAPPDATA%\GlassPlayer\settings.json`，卸载后仍会保留。
+
+## 🎉同类轻量级Rust重写软件（完善中）
+
+- 🌟 [GlassImage](https://github.com/Evelynn226/GlassImage) 全能图片查看器
+- 🌟 [GlassReader](https://github.com/Evelynn226/GlassReader) PDF、MD、EPUB三合一阅读器
+- 🌟 [GlassPlayer](https://github.com/Evelynn226/GlassPlayer) 现代视频播放器
+- [GlassClip](https://github.com/Evelynn226/GlassClip) 剪贴板 
+- [GlassZip](https://github.com/Evelynn226/GlassZip) 解压缩软件 
+- [GlassPulse](https://github.com/Evelynn226/GlassPulse) 性能监控浮窗
+- [GlassNote](https://github.com/Evelynn226/GlassNote) 文本代码编辑器
+
+## 从源码构建
+
+准备 Windows x64、Rust stable MSVC、Visual Studio C++ 生成工具、Windows SDK、PowerShell、curl 和支持 7z 的 tar。首次构建需要联网获取依赖，包括固定版本的 rf-glass、libmpv 和 VapourSynth。构建脚本会校验下载的二进制归档。
+
+```powershell
+.\tools\build.ps1
+cargo test --release --locked
+cargo clippy --release --locked --all-targets -- -D warnings
+.\target\release\GlassPlayer.exe
+```
+
+<details>
+<summary><strong>生成安装程序与 SHA-256 校验文件</strong></summary>
+
+另需 Inno Setup 6.7 和 Python 3。按实际安装位置调整 `ISCC.exe` 路径，输出位于 `dist\`。
+
+```powershell
+.\tools\build.ps1 -Iscc 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+python tools/pack.py
+```
+
+工程自带 CUDA 色彩转换所需的 PTX。只有重建 PTX 时才需要 NVRTC 12.8 和 `tools/ptx.py`。
+
+</details>
+
+[项目主页](https://github.com/Evelynn226/GlassPlayer) · [第三方组件与许可](THIRD-PARTY.md) · [rf-glass 许可](licenses/rf-glass-MIT.txt)
+
+<sub>展示图取自 GlassPlayer 0.3.0 实机界面，使用原创湖景示例片段和 SDR 输出。主图另加背景，信息卡为局部截图。实际玻璃效果随桌面和设置变化，截图仅用于展示界面。</sub>
+
