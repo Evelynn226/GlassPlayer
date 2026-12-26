@@ -32,18 +32,6 @@ My approach is simple. Keep the features that earn their place in everyday use, 
 I want these apps to feel simple, smooth and beautiful.
 Fewer unnecessary features. More of the little things that feel just right.
 
-🎉 My latest project is ready! Try GlassReader, a three-in-one reader for PDF, Markdown and EPUB. https://github.com/Evelynn226/GlassReader
-
-## Getting started
-
-1. Get the installer from [Releases](https://github.com/Evelynn226/GlassPlayer/releases). For version 0.3.0, look for `GlassPlayer-0.3.0-Setup-x64.exe`.
-2. Choose a folder your Windows account can write to, such as `D:\GlassPlayer`. Installation requires no administrator privileges or separate codec packs.
-3. Press **Ctrl + O** to open a video, or drag in files and folders. Press **T** to switch audio tracks, select subtitles or load an external subtitle file.
-
-GlassPlayer runs on Windows 10 version 2004 (build 19041) or later, x64. Windows 11 is recommended. Make sure the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) and a recent graphics driver are installed. Standard playback works without an NVIDIA GPU.
-
-The installer and player currently use Simplified Chinese. The steps below include the Chinese labels for key controls.
-
 ## Playlists
 
 Press **L** to open the playlist. Drop several folders at once or click **＋ 文件夹** to add another. Each folder gets its own tab. You can browse another tab while the current video keeps playing.
