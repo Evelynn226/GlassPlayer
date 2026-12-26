@@ -32,16 +32,6 @@
 我希望做出来的软件足够简洁、足够流畅、足够美观。
 少一些不必要的功能，多一些恰到好处的体验。
 
-🎉新项目已完成，欢迎体验 PDF、MD、EPUB三合一阅读器 https://github.com/Evelynn226/GlassReader
-
-## 开始使用
-
-1. 从 [Releases](https://github.com/Evelynn226/GlassPlayer/releases) 获取安装程序。0.3.0 版的文件名为 `GlassPlayer-0.3.0-Setup-x64.exe`。
-2. 选择当前账户可写的安装目录，例如 `D:\GlassPlayer`。安装无需管理员权限，也无需额外安装编解码器包。
-3. 按 **Ctrl + O** 打开视频，也可以拖入文件或文件夹。按 **T** 切换音轨、选择字幕或加载本地字幕。
-
-支持 Windows 10 2004（内部版本 19041）及以上的 x64 系统，推荐 Windows 11。请确保已安装 [WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/) 和近期显卡驱动。普通播放无需 NVIDIA 显卡。
-
 ## 播放列表
 
 按 **L** 打开列表。把几个文件夹一起拖进来，或点「＋ 文件夹」继续添加。每个文件夹都有单独的标签，浏览另一个文件夹时，当前视频会继续播放。
