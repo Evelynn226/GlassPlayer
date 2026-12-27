@@ -10,7 +10,6 @@
   <strong>简体中文</strong> · <a href="./README.en.md">English</a>
 </p>
 <p align="center">
-  <a href="https://github.com/Evelynn226/GlassPlayer/releases"><strong>下载 Windows x64 安装版</strong></a> ·
   <a href="#播放列表">播放列表</a> ·
   <a href="#玻璃效果">玻璃效果</a> ·
   <a href="#画面与色彩">画面与色彩</a> ·
