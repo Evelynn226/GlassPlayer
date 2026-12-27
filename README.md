@@ -3,14 +3,13 @@
 </p>
 <h1 align="center">GlassPlayer</h1>
 <p align="center">
-  用 Rust 和 libmpv 编写的 Windows 本地视频播放器。<br>
-  让桌面的颜色透过玻璃面板，让视频铺到窗口边缘。
+  用 Rust 和 libmpv 编写的 Windows 本地视频播放器<br>
+  支持实时玻璃界面、硬件解码、原生 HDR 输出与 Dolby Vision 色调映射<br>可选 NVIDIA RTX 超分辨率、视频 HDR 和 VFG 插帧
 </p>
 <p align="center">
   <strong>简体中文</strong> · <a href="./README.en.md">English</a>
 </p>
 <p align="center">
-  <a href="https://github.com/Evelynn226/GlassPlayer/releases"><strong>下载 Windows x64 安装版</strong></a> ·
   <a href="#播放列表">播放列表</a> ·
   <a href="#玻璃效果">玻璃效果</a> ·
   <a href="#画面与色彩">画面与色彩</a> ·
@@ -32,11 +31,9 @@
 我希望做出来的软件足够简洁、足够流畅、足够美观。
 少一些不必要的功能，多一些恰到好处的体验。
 
-🎉新项目已完成，欢迎体验 PDF、MD、EPUB三合一阅读器 https://github.com/Evelynn226/GlassReader
-
 ## 开始使用
 
-1. 从 [Releases](https://github.com/Evelynn226/GlassPlayer/releases) 获取安装程序。0.4.0 版的文件名为 `GlassPlayer-0.4.0-Setup-x64.exe`。
+1. 从 [Releases](https://github.com/Evelynn226/GlassPlayer/releases) 获取安装程序。
 2. 选择当前账户可写的安装目录，例如 `D:\GlassPlayer`。安装无需管理员权限，也无需额外安装编解码器包。
 3. 按 **Ctrl + O** 打开视频，也可以拖入文件或文件夹。按 **T** 切换音轨、选择字幕或加载本地字幕。
 
