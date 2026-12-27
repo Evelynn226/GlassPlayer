@@ -10,7 +10,6 @@
   <a href="./README.md">简体中文</a> · <strong>English</strong>
 </p>
 <p align="center">
-  <a href="https://github.com/Evelynn226/GlassPlayer/releases"><strong>Download for Windows x64</strong></a> ·
   <a href="#playlists">Playlists</a> ·
   <a href="#glass-effects">Glass effects</a> ·
   <a href="#video-and-color">Video and color</a> ·
@@ -32,11 +31,9 @@ My approach is simple. Keep the features that earn their place in everyday use, 
 I want these apps to feel simple, smooth and beautiful.
 Fewer unnecessary features. More of the little things that feel just right.
 
-🎉 My latest project is ready! Try GlassReader, a three-in-one reader for PDF, Markdown and EPUB. https://github.com/Evelynn226/GlassReader
-
 ## Getting started
 
-1. Get the installer from [Releases](https://github.com/Evelynn226/GlassPlayer/releases). For version 0.4.0, look for `GlassPlayer-0.4.0-Setup-x64.exe`.
+1. Get the installer from [Releases](https://github.com/Evelynn226/GlassPlayer/releases). 
 2. Choose a folder your Windows account can write to, such as `D:\GlassPlayer`. Installation requires no administrator privileges or separate codec packs.
 3. Press **Ctrl + O** to open a video, or drag in files and folders. Press **T** to switch audio tracks, select subtitles or load an external subtitle file.
 
