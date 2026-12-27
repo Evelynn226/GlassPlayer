@@ -38,6 +38,7 @@
 3. 按 **Ctrl + O** 打开视频，也可以拖入文件或文件夹。按 **T** 切换音轨、选择字幕或加载本地字幕。
 
 支持 Windows 10 2004（内部版本 19041）及以上的 x64 系统，推荐 Windows 11。请确保已安装 [WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/) 和近期显卡驱动。普通播放无需 NVIDIA 显卡。
+> GlassPlayer仅在NVDIA显卡的平台做测试，其他平台有Bug请反馈到Issues
 
 ## 播放列表
 
