@@ -5,6 +5,10 @@ const send = (op, value, more) =>
   window.ipc.postMessage(JSON.stringify({ op, value, ...more }));
 const svg = (k) => '<svg class="i"><use href="#i-' + k + '"/></svg>';
 const paths = {
+  more: "M5 12h.2M12 12h.2M19 12h.2",
+  arrow: "m9 5 7 7-7 7",
+  newWindow:
+    "M14 4h6v6m0-6-9 9M10 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5",
   folder:
     "M2.5 17V6q0-2 2-2H9l3 3h7q2 0 2 2M3 19l2.5-8h17l-2.5 8q-.3 1-2 1H5q-2 0-2.5-2",
   history: "M3 4v6h6 M3 10a9 9 0 1 1 1 7 M12 7v5l3 2",
@@ -31,6 +35,8 @@ const paths = {
   pause: "M6 5h3v14H6ZM15 5h3v14h-3Z",
   stop: "M5 5h14v14H5Z",
   cc: "M4 5h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2M6 12h3m3 0h6M6 15h7m3 0h2",
+  plus: "M12 4v16M4 12h16",
+  grid: "M3 3h7v7H3ZM14 3h7v7h-7ZM3 14h7v7H3ZM14 14h7v7h-7Z",
   list: "M3 6h18M3 12h10M3 18h9M17 12l5 3.5-5 3.5Z",
   full: "M3 9V4h6M15 4h6v5M3 15v5h6M15 20h6v-5",
   exit: "M9 3v6H3M15 3v6h6M3 15h6v6M21 15h-6v6",
@@ -100,6 +106,9 @@ const bar = $("#seek"),
   stage = $("#stage"),
   content = $("#content"),
   rate = $("#rate");
+content.addEventListener("scroll", () => {
+  $(".libraryHead")?.classList.toggle("scrolled", content.scrollTop > 1);
+});
 const button = (k) => $('[data-a="' + k + '"]');
 const icon = (k, i) => {
   let b = button(k);
@@ -118,6 +127,12 @@ const defaults = {
   glass: true,
   frost: 65,
   tint: 74,
+  cardTint: 50,
+  panelSizes: {},
+  startupPanel: "queue",
+  fixedTop: false,
+  externalOpen: "new",
+  speed: 1,
   saturation: 56,
   refraction: 67,
   font: "Segoe UI",
@@ -172,6 +187,7 @@ let p = { ...defaults },
   folder = { items: [], path: "", parent: "" },
   panel = "",
   current = "",
+  openedAt = 0,
   loaded = false,
   paused = true,
   ended = false,
@@ -185,9 +201,11 @@ let p = { ...defaults },
   timer,
   saveTimer,
   hideTimer,
-  clickTimer,
   warning = "",
   lastSave = 0,
+  revision = 0,
+  overTop = false,
+  secondary = false,
   failed = "";
 const basename = (s) => s.split(/[\\/]/).pop();
 const fmt = (t) => {
@@ -205,9 +223,13 @@ function toast(s, ms = 1900) {
   wake();
   timer = setTimeout(() => (el.hidden = true), ms);
 }
-function save() {
+function save(edited = "") {
   clearTimeout(saveTimer);
-  send("save", { prefs: p, tabs, selectedTab, history: historyList });
+  send(
+    "save",
+    { prefs: p, tabs, selectedTab, history: historyList },
+    { revision: ++revision, edited },
+  );
   lastSave = Date.now();
 }
 function later() {
@@ -217,9 +239,12 @@ function later() {
 function remember() {
   if (!loaded || !current) return;
   const entry = historyList.find((x) => x.path === current);
-  if (entry) {
+  if (entry && entry.opened === openedAt) {
     entry.pos = ended ? 0 : pos;
     entry.duration = dur;
+    entry.finished = ended;
+    if (panel === "queue")
+      paintProgress(content.querySelector(".episode.active"), entry);
   }
 }
 function look() {
@@ -230,28 +255,99 @@ function look() {
     '"' + p.font.replace(/"/g, "") + '","Microsoft YaHei UI",sans-serif';
   el.style.fontSize = p.size + "px";
   icon("theme", p.dark ? "sun" : "moon");
+  const bg = $("#panelBackdrop");
+  bg.style.setProperty("--blur", 6 + p.frost * 0.23 + "px");
+  bg.style.setProperty("--sat", 0.42 + p.saturation * 0.012);
+  bg.style.setProperty(
+    "--alpha",
+    (p.dark ? 0.52 : 0.66) + p.tint * (p.dark ? 0.0036 : 0.0028),
+  );
+  if (!p.glass) backdrop("");
   send("look", p);
   layout();
   refreshCard();
 }
-function layout() {
-  const rect = (el) => {
-    // Round shared edges once so fractional DPI cannot expose a glass seam.
-    const { left, top, right, bottom } = el.getBoundingClientRect();
-    const px = (n) => Math.round(n * devicePixelRatio);
-    return [px(left), px(top), px(right) - px(left), px(bottom) - px(top)];
+/*panels*/
+const backdrop = makeBackdrop($("#panelBackdrop"));
+let cardHeight = 0,
+  folded = false;
+const clampSize = (n, min, max) => Math.min(max, Math.max(min, Math.round(n)));
+function panelBounds(key) {
+  const main = $("main");
+  const info = key === "info";
+  const both = infoOpen && current && panel;
+  const width = Math.max(1, main.clientWidth - 26);
+  const height = Math.max(1, main.clientHeight - 26);
+  const minW = info ? 246 : 298;
+  const reserved = both ? 12 + (info ? aside.offsetWidth : 246) : 0;
+  const maxW = Math.max(
+    1,
+    Math.min(width - reserved, Math.max(minW, Math.floor(width * 0.76))),
+  );
+  const minH = info ? 124 : 214;
+  return {
+    width: (n) => clampSize(n, minW, maxW),
+    height: (n) => clampSize(n, minH, height),
   };
-  send("stage", current ? rect(stage) : null);
-  if (p.glass)
-    send("lens", {
-      rect: panel ? rect(aside) : null,
-      radius: 12 * devicePixelRatio,
-    });
 }
-new ResizeObserver(layout).observe(stage);
+function resizePanel(key, size) {
+  if (!key) return;
+  if (size.done) return save();
+  if (size.reset) delete p.panelSizes[key];
+  else {
+    const limits = panelBounds(key);
+    const dimensions = (p.panelSizes[key] ??= {});
+    if (Number.isFinite(size.width))
+      dimensions.width = limits.width(size.width);
+    if (Number.isFinite(size.height))
+      dimensions.height = limits.height(size.height);
+  }
+  layout();
+  if (size.reset) save();
+  else later();
+}
+addGrips(aside, "w", (size) => resizePanel(panel, size));
+function layout() {
+  document.body.classList.toggle("autoTop", !p.fixedTop);
+  document.body.classList.toggle("overTop", overTop && !full);
+  const px = (n) => Math.round(n * devicePixelRatio);
+  function rect(el) {
+    const { left, top, right, bottom } = el.getBoundingClientRect();
+    return [px(left), px(top), px(right) - px(left), px(bottom) - px(top)];
+  }
+  const main = $("main");
+  if (panel) {
+    const limits = panelBounds(panel);
+    const size = p.panelSizes[panel] || {};
+    const width = limits.width(
+      size.width || (panel === "queue" ? 30 : 26) * p.size,
+    );
+    aside.style.width = width + "px";
+    aside.style.height = limits.height(size.height || main.clientHeight) + "px";
+    main.style.setProperty("--side", width + "px");
+  }
+  const area = current ? rect(stage) : null;
+  const pane = panel ? rect(aside) : null;
+  let info = null,
+    side = null;
+  if (area && pane) {
+    side = [pane[0] - area[0], pane[1] - area[1], pane[2], pane[3]];
+  }
+  if (area && loaded && infoOpen && cardHeight) {
+    const limits = panelBounds("info"),
+      size = p.panelSizes.info || {};
+    const height = folded
+      ? cardHeight
+      : limits.height(size.height || cardHeight);
+    info = [px(13), px(13), px(limits.width(size.width || 332)), px(height)];
+  }
+  const bar = current && !full && !p.fixedTop && overTop ? px(48) : 0;
+  send("stage", area, { info, side, bar, glass: p.glass });
+}
+new ResizeObserver(layout).observe($("main"));
 function wake() {
   clearTimeout(hideTimer);
-  if (!full || panel) document.body.classList.remove("hide");
+  if (!full) document.body.classList.remove("hide");
   if (full && !panel && !document.body.classList.contains("hide"))
     hideTimer = setTimeout(() => {
       document.body.classList.add("hide");
@@ -288,20 +384,24 @@ function update() {
   $("#empty").hidden = !!current;
 }
 function play(file, start, keepPause = false) {
+  lastClick = 0;
   if (failed) return toast(failed, 8000);
   if (!file) return;
   remember();
-  let old = historyList.find((x) => x.path === file);
+  let old = historyList.find((x) => keyPath(x.path) === keyPath(file));
   let t =
     start ??
     (p.resume && old?.pos >= 2 && old.pos < old.duration - 2 ? old.pos : 0);
   clearSeek();
-  if (!playingTab?.items.includes(file) || queue.includes(file))
-    playingTab = tabs[selectedTab];
+  if (queue.includes(file)) playingTab = tabs[selectedTab];
+  else if (!playingTab?.items.includes(file))
+    playingTab = tabs.find((t) => t.items.includes(file));
   seeking = false;
   vfgStatus = frameRate = drops = 0;
   vfgRunning = false;
+  backdrop("");
   current = file;
+  revealBranch(playingTab, file);
   loaded = false;
   ended = false;
   paused = keepPause;
@@ -326,6 +426,7 @@ function stop() {
   send("stop");
   loaded = false;
   current = "";
+  backdrop("");
   setInfo(false);
   ended = false;
   paused = true;
@@ -337,7 +438,7 @@ function stop() {
   save();
   if (panel && panel !== "folder") render();
 }
-function openFiles(paths, append = false) {
+function openFiles(paths, append = false, separate = false) {
   document.body.classList.remove("drag");
   if (!paths.length) {
     toast("没有找到可播放的视频");
@@ -349,10 +450,11 @@ function openFiles(paths, append = false) {
     if (["folder", "history"].includes(panel) && !append) show("");
     if (!append) {
       const group = tabs.findIndex(
-        (t, i) => i > 0 && list.every((path) => t.items.includes(path)),
+        (t, i) =>
+          (i > 0 || separate) && list.every((path) => t.items.includes(path)),
       );
       selectTab(group > 0 ? group : 0);
-      if (!selectedTab) queue.length = 0;
+      if (!selectedTab && !separate) queue.length = 0;
     }
     const before = queue.length;
     addGroup(tabs[selectedTab].root, list);
@@ -362,7 +464,8 @@ function openFiles(paths, append = false) {
           ? "已添加 " + (queue.length - before) + " 个视频"
           : "视频已在播放列表中",
       );
-    if (!append || !current) play(list[0]);
+    if (!append || !current)
+      play(queue.find((f) => keyPath(f) === keyPath(list[0])) || list[0]);
     else if (panel && panel !== "folder") render();
     save();
   }
@@ -398,8 +501,9 @@ function skip(d, auto = false) {
   play(list[next], auto ? 0 : undefined);
 }
 function speed(s) {
-  rate.value = s;
-  send("speed", +s);
+  rate.value = p.speed = +s;
+  send("speed", p.speed);
+  save("speed");
   toast("播放速度  " + s + "×", 1100);
 }
 function volume(n) {
@@ -468,13 +572,25 @@ $("header").onmousedown = (e) => {
 $("header").ondblclick = (e) => {
   if (!e.target.closest("button")) action("max");
 };
+// Both the native video child and the WebView use the same gesture.
+// Toggle on release. A second toggle restores the original state before fullscreen.
+function videoClick(right = false) {
+  if (closePop() || !loaded) return;
+  if (right) {
+    lastClick = 0;
+    return action("queue");
+  }
+  const now = performance.now();
+  const twice = lastClick && now - lastClick <= doubleClick;
+  lastClick = twice ? 0 : now;
+  action("play");
+  if (twice) action("full");
+}
 stage.onclick = (e) => {
-  if (loaded && e.detail === 1 && !e.target.closest("button"))
-    clickTimer = setTimeout(() => action("play"), doubleClick);
+  if (!e.target.closest("button")) videoClick();
 };
 stage.ondblclick = (e) => {
-  clearTimeout(clickTimer);
-  if (!e.target.closest("button")) loaded ? action("full") : action("open");
+  if (!current && !e.target.closest("button")) action("open");
 };
 stage.oncontextmenu = (e) => {
   e.preventDefault();
@@ -549,11 +665,12 @@ function check(label, k, cb, value = p[k]) {
   input.onchange = () => cb(input.checked);
   return input;
 }
-function slider(label, k, min = 0, max = 100) {
+function slider(label, k, min = 0, max = 100, apply = look) {
   const r = row(label),
     s = element("input", null, r),
     out = element("output", p[k], r);
   s.type = "range";
+  s.setAttribute("aria-label", label);
   s.min = min;
   s.max = max;
   s.value = p[k];
@@ -561,13 +678,15 @@ function slider(label, k, min = 0, max = 100) {
   s.oninput = () => {
     out.textContent = p[k] = +s.value;
     range(s);
-    look();
+    apply();
     later();
   };
 }
 function show(next) {
+  closePop();
   if (panel === "folder" && next !== "folder") ++dirRequest;
   panel = next;
+  if (!next) backdrop("");
   binding = "";
   aside.hidden = !next;
   aside.classList.toggle("library", next === "queue");
@@ -575,16 +694,17 @@ function show(next) {
   visibleRows.clear();
   for (const k of ["settings", "queue", "history", "tracks"])
     button(k).classList.toggle("on", panel === k);
+  layout();
   if (next) {
     render();
     content.scrollTop = 0;
     if (next === "queue")
       content
-        .querySelector(".episode.active")
+        .querySelector(".episode.active, .episode.recent")
         ?.scrollIntoView({ block: "nearest" });
     if (next === "tracks") send("info");
+    if (next === "settings") save();
   }
-  layout();
   wake();
 }
 function change(k, v) {
@@ -596,11 +716,12 @@ function change(k, v) {
     if (current) send("stop");
     send("config", p);
     if (current) play(current, pos, paused);
-  } else if (["dark", "glass", "font"].includes(k)) {
+  } else if (k === "fixedTop") layout();
+  else if (["dark", "glass", "font"].includes(k)) {
     look();
     if (k === "glass") setTimeout(() => send("status"), 700);
   }
-  save();
+  save(k);
 }
 function vfgLabel() {
   if (downloading)
@@ -747,6 +868,24 @@ function settings() {
     );
   }
   heading("外观");
+  select(
+    "启动时显示",
+    [
+      ["queue", "播放列表"],
+      ["history", "播放历史"],
+    ],
+    p.startupPanel,
+    (v) => change("startupPanel", v),
+  ).id = "startupPanel";
+  select(
+    "顶部工具栏",
+    [
+      ["auto", "悬浮隐藏"],
+      ["fixed", "固定显示"],
+    ],
+    p.fixedTop ? "fixed" : "auto",
+    (v) => change("fixedTop", v === "fixed"),
+  );
   check("深色模式", "dark", (v) => change("dark", v));
   select("界面字体", fonts, p.font, (v) => change("font", v));
   slider("文字大小", "size", 12, 20);
@@ -756,6 +895,7 @@ function settings() {
   slider("折射度", "refraction");
   slider("饱和度", "saturation");
   slider("色调浓度", "tint");
+  slider("信息卡浓度", "cardTint", 0, 100, refreshCard);
   element("p", "", content).id = "glassState";
   send("status");
   heading("播放与输出");
@@ -784,7 +924,10 @@ function settings() {
   heading("NVIDIA RTX 视频增强");
   check("视频超分辨率 · VSR", "vsr", (v) => change("vsr", v));
   check("RTX 视频 HDR", "rtx", (v) => change("rtx", v));
-  element("p", "RTX HDR 仅转换 SDR 片源。超分辨率取决于驱动设置。");
+  element(
+    "p",
+    "RTX HDR 仅转换 SDR 片源。VSR 最高放大至 4K，已达 4K 时自动跳过。",
+  );
   vfgSettings();
   if (warning) element("p", warning);
   heading("倍速快捷键");
@@ -803,6 +946,15 @@ function settings() {
   );
   fixedSpeeds();
   heading("资源管理器");
+  select(
+    "外部视频打开方式",
+    [
+      ["new", "新窗口"],
+      ["current", "当前窗口"],
+    ],
+    p.externalOpen,
+    (v) => change("externalOpen", v),
+  ).id = "externalOpen";
   check("在 GlassPlayer 中打开", "menu", (v) => send("menu", v), menu);
   btn("注册并设置默认应用", () => send("defaults"));
   element(
@@ -826,10 +978,12 @@ function settings() {
   btn("重置播放器设置", () => {
     p = structuredClone(defaults);
     refreshRates();
+    send("speed", p.speed);
     look();
     mode();
     volume(p.volume);
     change("hw", p.hw);
+    save("reset");
     render();
   });
 }
@@ -880,13 +1034,15 @@ function renderFolder() {
   const buttons = element("div", null, content, "buttonrow");
   btn("浏览", () => browseFolder(path.value), buttons);
   if (folderMode === "folder")
-    btn("新建文件夹列表", () => browseFolder(path.value, true), buttons).id =
+    btn("添加此文件夹", () => browseFolder(path.value, true), buttons).id =
       "addFolder";
   element(
     "p",
     folder.path
       ? folderMode === "folder"
-        ? "此层有 " + folder.count + " 个视频，添加时包含子目录并跳过重复项。"
+        ? "此层有 " +
+          folder.count +
+          " 个视频。添加后会建立独立标签，子文件夹可展开。"
         : "选择文件 · " + folder.count + " 项"
       : "选择磁盘或输入文件夹路径。",
     content,
@@ -957,6 +1113,7 @@ function renderFolder() {
   }
 }
 function render() {
+  closePop();
   const old = content.scrollTop;
   watcher.disconnect();
   visibleRows.clear();
@@ -969,14 +1126,17 @@ function render() {
       sub: "加载字幕",
     }[folderMode],
     history: "播放历史",
-    queue: "播放列表  ·  " + queue.length,
+    queue: "播放列表",
     settings: "设置",
     tracks: "音轨和字幕",
     info: "视频信息",
   }[panel];
   if (panel === "settings") settings();
   if (panel === "folder") renderFolder();
-  if (panel === "queue") renderQueue();
+  if (panel === "queue") {
+    element("span", queue.length, $("h2"), "count");
+    renderQueue();
+  }
   if (panel === "history") {
     let r = element("div", null, content, "buttonrow");
     btn(
@@ -1003,7 +1163,11 @@ function render() {
       element("b", basename(file), d);
       element(
         "small",
-        entry?.duration ? fmt(entry.pos) + " / " + fmt(entry.duration) : file,
+        entry?.finished
+          ? "已看完 · " + fmt(entry.duration)
+          : entry?.duration
+            ? fmt(entry.pos) + " / " + fmt(entry.duration)
+            : file,
         d,
       );
       li.onclick = () => {
@@ -1051,6 +1215,7 @@ function render() {
     btn("加载本地字幕", () => localBrowser("sub"));
   }
   content.scrollTop = old;
+  $(".libraryHead")?.classList.toggle("scrolled", content.scrollTop > 1);
 }
 function checkUpdates() {
   if (checking) return;
@@ -1063,6 +1228,7 @@ function setInfo(on) {
   infoOpen = on;
   button("info").classList.toggle("on", on);
   if (on) send("info");
+  layout();
   refreshCard();
 }
 function refreshCard() {
@@ -1096,7 +1262,10 @@ function refreshCard() {
   const filters = [
     vfgRunning ? "VFG " + vfgStatus + "×" : "",
     m.vf?.includes("scaling-mode=nvidia") ? "VSR" : "",
-    m.vf?.includes("true-hdr=yes") ? "RTX HDR" : "",
+    m.vf?.includes("true-hdr=yes") &&
+    !["pq", "hlg", "st2084"].includes(m["video-params/gamma"])
+      ? "RTX HDR"
+      : "",
   ]
     .filter(Boolean)
     .join(" · ");
@@ -1134,6 +1303,10 @@ function refreshCard() {
   const i = list.indexOf(current);
   send("card", {
     glass: p.glass,
+    frost: p.frost,
+    saturation: p.saturation,
+    cardTint: p.cardTint,
+    refraction: p.refraction,
     font: p.font,
     dark: p.dark,
     size: p.size,
@@ -1180,6 +1353,13 @@ function receive(v) {
       }
       if (newer && !full) toast(updateText + "，请在设置中查看发布页", 5500);
       break;
+    case "cardHeight":
+      ({ height: cardHeight, folded } = v.value);
+      layout();
+      break;
+    case "cardResize":
+      if (infoOpen) resizePanel("info", v.value);
+      break;
     case "cardAction":
       if (v.value === "close") setInfo(false);
       if (v.value === "reveal") send("reveal", current);
@@ -1187,44 +1367,59 @@ function receive(v) {
     case "cardKey":
       document.dispatchEvent(new KeyboardEvent("keydown", v.value));
       break;
+    case "topHover":
+      overTop = v.over;
+      if (!p.fixedTop && !full) layout();
+      break;
+    case "focused":
+      if (version) save();
+      break;
+    case "sessionSync":
+      if (v.revision !== revision) break;
+      for (const key of ["externalOpen", "startupPanel"]) {
+        if (typeof v[key] !== "string") continue;
+        p[key] = v[key];
+        const input = $("#" + key);
+        if (input) input.value = p[key];
+      }
+      if (!Array.isArray(v.history)) break;
+      historyList = v.history;
+      if (panel === "history") render();
+      if (panel === "queue") refreshProgress();
+      break;
     case "pointer":
       pointer(v.y);
       break;
     case "videoClick":
-      if (!loaded) return;
-      if (v.right) return action("queue");
-      if (Date.now() - lastClick <= doubleClick) {
-        clearTimeout(clickTimer);
-        lastClick = 0;
-        action("full");
-      } else {
-        lastClick = Date.now();
-        clickTimer = setTimeout(() => action("play"), doubleClick);
-      }
+      videoClick(v.right);
       break;
     case "init":
       version = v.version;
       doubleClick = v.doubleClick || 500;
       p = { ...structuredClone(defaults), ...v.session?.prefs };
+      p.panelSizes ??= {};
+      document.body.classList.toggle("max", v.max);
+      historyList = v.session?.history || [];
+      secondary = !!v.secondary;
+      if (!(p.speed >= 0.25 && p.speed <= 4)) p.speed = 1;
       restoreTabs(v.session);
       menu = v.menu;
       refreshRates();
-      historyList = v.session?.history || [];
       fonts = v.fonts;
       thumb = v.thumb;
       vfg = v.vfg;
       if (!vfg) p.vfg = false;
-      rate.value = 1;
+      send("speed", p.speed);
       mode();
       look();
       volume(p.volume);
       send("config", p);
       update();
-      if (v.paths.length) openFiles(v.paths);
-      else if (historyList.length) show("history");
+      if (v.paths.length) openFiles(v.paths, false, secondary);
+      else show(p.startupPanel === "history" ? "history" : "queue");
       icon("max", v.max ? "restore" : "max");
       setTimeout(() => send("status"), 1200);
-      if (p.autoUpdate)
+      if (p.autoUpdate && !secondary)
         setTimeout(() => {
           if (p.autoUpdate) checkUpdates();
         }, 1500);
@@ -1286,15 +1481,17 @@ function receive(v) {
       )
         return;
       loaded = true;
+      openedAt = Date.now();
       historyList = [
-        { path: current, pos, duration: dur },
-        ...historyList.filter((x) => x.path !== current),
+        { path: current, pos, duration: dur, opened: openedAt },
+        ...historyList.filter((x) => keyPath(x.path) !== keyPath(current)),
       ];
       update();
       layout();
       save();
       wake();
-      if (panel && !["folder","queue"].includes(panel)) render();
+      if (panel === "queue") refreshProgress();
+      else if (panel && panel !== "folder") render();
       break;
     case "tick":
       if (!loaded) return;
@@ -1321,7 +1518,8 @@ function receive(v) {
         vol.value = +v.volume;
         range(vol);
       }
-      if (document.activeElement !== rate) rate.value = +v.speed;
+      if (document.activeElement !== rate && +v.speed > 0)
+        rate.value = +v.speed;
       update();
       const eof = v["eof-reached"] === "yes";
       if (!ended && eof) {
@@ -1434,6 +1632,10 @@ const keys = {
 };
 document.addEventListener("keydown", (e) => {
   let k = combo(e);
+  if (k === "Escape" && closePop()) {
+    e.preventDefault();
+    return;
+  }
   if (binding) {
     e.preventDefault();
     if (["Control", "Alt", "Shift", "Meta"].includes(e.key)) return;

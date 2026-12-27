@@ -4,12 +4,13 @@
 <h1 align="center">GlassPlayer</h1>
 <p align="center">
   A local video player for Windows built with Rust and libmpv.<br>
-  hardware decoding, native HDR, Dolby Vision tone mapping, and optional NVIDIA RTX upscaling, Video HDR, and frame generation.
+  Your desktop colors show through the glass controls. Your video plays edge to edge.
 </p>
 <p align="center">
   <a href="./README.md">简体中文</a> · <strong>English</strong>
 </p>
 <p align="center">
+  <a href="https://github.com/Evelynn226/GlassPlayer/releases"><strong>Download for Windows x64</strong></a> ·
   <a href="#playlists">Playlists</a> ·
   <a href="#glass-effects">Glass effects</a> ·
   <a href="#video-and-color">Video and color</a> ·
@@ -19,7 +20,7 @@
 
 ![GlassPlayer in dark mode playing a sunrise over a lake, with a sailboat and mint-green playback controls](docs/images/playback.webp)
 
-Drop a video or a whole season into the window. Double-click the picture to go full screen, move the pointer to the bottom edge to reveal the controls, and press **Esc** to leave. GlassPlayer remembers where you left off in each file, along with the size and position of your window.
+Drop a video or a whole season into the window. Click the picture to pause or resume. Double-click to go full screen, move the pointer to the bottom edge to reveal the controls, and press **Esc** to leave. GlassPlayer remembers where you left off in each file, along with the size and position of your window.
 
 ## Why I started this project
 
@@ -31,15 +32,33 @@ My approach is simple. Keep the features that earn their place in everyday use, 
 I want these apps to feel simple, smooth and beautiful.
 Fewer unnecessary features. More of the little things that feel just right.
 
+🎉 My latest project is ready! Try GlassReader, a three-in-one reader for PDF, Markdown and EPUB. https://github.com/Evelynn226/GlassReader
+
+## Getting started
+
+1. Get the installer from [Releases](https://github.com/Evelynn226/GlassPlayer/releases). For version 0.4.0, look for `GlassPlayer-0.4.0-Setup-x64.exe`.
+2. Choose a folder your Windows account can write to, such as `D:\GlassPlayer`. Installation requires no administrator privileges or separate codec packs.
+3. Press **Ctrl + O** to open a video, or drag in files and folders. Press **T** to switch audio tracks, select subtitles or load an external subtitle file.
+
+GlassPlayer runs on Windows 10 version 2004 (build 19041) or later, x64. Windows 11 is recommended. Make sure the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) and a recent graphics driver are installed. Standard playback works without an NVIDIA GPU.
+
+The installer and player currently use Simplified Chinese. The steps below include the Chinese labels for key controls.
+
 ## Playlists
 
-Press **L** to open the playlist. Drop several folders at once or click **＋ 文件夹** to add another. Each folder gets its own tab. You can browse another tab while the current video keeps playing.
+GlassPlayer opens to the playlist by default. Use the adjacent history (**H**) and playlist (**L**) buttons at the bottom right to switch views. In **Settings → Appearance** (外观), you can start on history instead or keep the top toolbar visible. By default, move the pointer to the top of the window to reveal it.
+
+Choose **添加视频** to append files to the current list or **添加文件夹** to give a series its own tab. Click a season to expand or collapse it. GlassPlayer remembers the expanded folders and keeps playing in episode order even when a folder is collapsed. A thin line marks your progress and **上次** identifies the most recently played video.
+
+Right-click an entry or click **⋯** to open it in a new window. File Explorer also opens videos in a new window by default. To reuse the current window, select **当前窗口** under **设置 → 系统 → 外部视频打开方式**. Your playback speed carries over between sessions.
 
 ![Dark playlist with three folder tabs and six videos showing thumbnails, durations and codec details](docs/images/playlist.webp)
 
 - **Find a scene.** Turn on thumbnails (缩略图) to browse by frame. GlassPlayer reads the duration, resolution, frame rate, codec and file size as needed. Closing a tab leaves its files on disk.
 - **Resume playback.** Press **H** for history. Positions are saved by path, so moving or renaming a file gives it a fresh start. A video also starts from the beginning if you stopped within about two seconds of either end.
 - **Choose what plays next.** Use the playback mode button on the bottom bar to switch between sequential play, repeat all, repeat one and shuffle.
+
+During playback, the right panel floats over the video without resizing it. Press **I** to show the information card. Drag the bottom-right corner of the card or the bottom-left corner of the panel to resize both dimensions. Drag the inner side or bottom edge to adjust one dimension. Double-click a resize handle to restore the default size. The card, playlist, settings, history, track selector and file browser each remember their own size.
 
 ## Glass effects
 
@@ -54,7 +73,10 @@ Press **Ctrl + ,** to open Settings. Under Appearance (外观), choose a light o
 | Make text behind the playlist less distracting | Increase frost (磨砂度) and raise tint strength slightly |
 | Bring out wallpaper colors | Lower tint strength (色调浓度) and increase saturation (饱和度) |
 | Make the glass bend light more visibly at the edges | Increase refraction (折射度) |
+| Adjust the video information card independently | Drag the card tint slider (信息卡浓度, 0–100, default 50). Higher values show less of the video through the card |
 | Use a solid background | Turn off rf-glass to stop desktop capture for the glass effect |
+
+When you maximize the window, the title bar and playback controls use translucent acrylic. Restoring the window brings back your chosen edge refraction.
 
 ## Seeking and playback speed
 
@@ -66,7 +88,7 @@ In **Settings → Seeking** (跳转), set backward and forward jumps independent
 
 ## Video and color
 
-Press **I** to open the video information card in the upper left. Expand **More details** (更多参数) for audio, video and filter information. Check the decoder (解码器) to see whether hardware decoding is active. Compare the source and current frame rates to see how interpolation affects playback.
+Press **I** to open the video information card in the upper left. Its frosted background samples the video underneath it. Expand **More details** (更多参数) for audio, video and filter information. Check the decoder (解码器) to see whether hardware decoding is active. Compare the source and current frame rates to see how interpolation affects playback.
 
 <p align="center">
   <img src="docs/images/info.webp" width="760" alt="Detail of the information card showing source and current frame rates, display output, D3D11 decoding and dropped frames">
@@ -100,7 +122,7 @@ Under **Settings → Enhancements** (增强), each feature has its own switch. A
 
 | Option | What it does |
 | --- | --- |
-| Video Super Resolution · VSR | Requests NVIDIA upscaling to twice the source width and height |
+| Video Super Resolution · VSR | Upscales by up to 2×, capped at 3840 pixels on the long side and 2160 on the short side. Sources at or above either limit skip upscaling. |
 | RTX Video HDR | Converts SDR video to HDR. Native HDR sources do not need this option. |
 | NVIDIA Video Frame Generation · VFG | Generates intermediate frames on compatible RTX 40 and 50 series GPUs, with fixed 2×–8× or automatic multipliers |
 

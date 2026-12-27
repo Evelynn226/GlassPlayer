@@ -10,7 +10,8 @@
       box-sizing: border-box;
     }
     html {
-      --bg: #0a1311a6;
+      background: #101715;
+      --bg: rgb(8 15 14 / calc(56% + var(--density, 0.5) * 44%));
       --fg: #f2f5f4;
       --muted: #cfdbd6;
       --green: #65e6b8;
@@ -24,7 +25,7 @@
       color-scheme: dark;
     }
     html.light {
-      --bg: #f6ffface;
+      --bg: rgb(249 255 253 / calc(66% + var(--density, 0.5) * 34%));
       --fg: #14201e;
       --muted: #50625b;
       --green: #008760;
@@ -38,15 +39,21 @@
       --bg: #fafbf9;
     }
     body {
+      position: relative;
       background:
         linear-gradient(125deg, #ffffff0e, transparent 60%), var(--bg);
-      box-shadow: inset 0 1px 0 #ffffff15;
       margin: 0;
-      border: 1px solid var(--line);
-      border-radius: 11px;
       height: 100vh;
       overflow: hidden;
     }
+    canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: -1;
+    }
+    .solid canvas { display: none; }
     article {
       padding: 10px 13px;
       line-height: 1.55;
@@ -152,8 +159,13 @@
     .fold #fold svg {
       transform: rotate(180deg);
     }
+    article { margin-right: 5px; padding-right: 8px; }
+    .row b { min-width: 0; }
+    /*grips*/
   </style>
   <body>
+    <canvas width="32" height="40"></canvas>
+    <canvas width="32" height="40"></canvas>
     <article>
       <div id="inner">
         <header>
@@ -192,22 +204,37 @@
           window.ipc.postMessage(JSON.stringify({ op, value }));
       let last = "",
         lastHeight = 0;
+      /*panels*/
+      const layers = [...document.querySelectorAll("canvas")];
+      const backdrop = makeBackdrop(document.body);
+      addGrips(document.body, "e", (size) => send("cardResize", size));
+      let source = "";
       function fit() {
-        const h = Math.ceil(
-          ($("#inner").getBoundingClientRect().height + 23) * devicePixelRatio,
-        );
-        if (h !== lastHeight) {
-          lastHeight = h;
-          send("cardHeight", h);
+        if (!last) return;
+        const height = Math.ceil($("#inner").getBoundingClientRect().height + 23);
+        const folded = document.body.classList.contains("fold");
+        if (height !== lastHeight) {
+          lastHeight = height;
+          send("cardHeight", { height, folded });
         }
       }
       function draw(d) {
-        const { fps, drops, ...base } = d;
+        const { fps, drops, cardTint, ...base } = d;
+        // Tint the video sample only. Dragging the slider leaves text and layout intact.
+        document.documentElement.style.setProperty("--density", cardTint / 100);
         const signature = JSON.stringify(base);
         if (last !== signature) {
           last = signature;
           document.documentElement.classList.toggle("light", !d.dark);
           document.documentElement.classList.toggle("solid", !d.glass);
+          if (source !== d.path) {
+            backdrop("");
+            source = d.path;
+          }
+          for (const layer of layers) {
+            layer.style.filter = `blur(${2+d.frost*.19}px) saturate(${.5+d.saturation*.013})`;
+            layer.style.transform = `scale(${1.04+d.refraction*.0015})`;
+          }
           document.documentElement.style.fontSize = d.size + "px";
           document.documentElement.style.fontFamily =
             '"' +
@@ -244,6 +271,8 @@
       }
       $("#fold").onclick = () => {
         document.body.classList.toggle("fold");
+        lastHeight = 0;
+        $("article").scrollTop = 0;
         fit();
         send("cardAction", "focus");
       };

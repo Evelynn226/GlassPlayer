@@ -94,7 +94,7 @@ function seekOptions() {
   );
 }
 function refreshRates() {
-  const previous = +rate.value || 1;
+  const previous = p.speed;
   speeds = [
     ...new Set([
       ...baseSpeeds,

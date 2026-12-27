@@ -1,6 +1,6 @@
 use crate::{
     Msg, field,
-    mpv::{Log, Mpv},
+    mpv::{Hook, Log, Mpv},
 };
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
@@ -24,24 +24,70 @@ fn filter(p: &Value, dir: &Path) -> Result<String> {
             n("multiple", 2, -1, 8),
             n("displayHz", 60, 1, 1000)
         );
+        let requests = if n("multiple", 2, -1, 8) == 2 { 2 } else { 1 };
         chain.push(format!(
-            "vapoursynth=file=GlassVFG:buffered-frames=4:concurrent-frames=1:user-data={opts}"
+            "vapoursynth=file=GlassVFG:buffered-frames=4:concurrent-frames={requests}:user-data={opts}"
         ));
-    }
-    let mut args = vec![];
-    if p["vsr"] == true {
-        args.push("scale=2:scaling-mode=nvidia")
-    }
-    if p["rtx"] == true {
-        args.push("nvidia-true-hdr=yes")
-    }
-    if !args.is_empty() {
-        chain.push(format!("d3d11vpp={}", args.join(":")))
     }
     Ok(chain.join(","))
 }
 
-fn configure(m: &Mpv, p: &Value, vf: &str) -> Result<()> {
+// The VPP ran after interpolation, so a 4K 2x clip used to produce 8K at 48 fps.
+// Limit the long and short sides independently, including portrait and scope video.
+fn video_filters(base: &str, vsr: bool, rtx: bool, w: u32, h: u32) -> String {
+    let mut args = vec![];
+    if vsr && w > 0 && h > 0 {
+        let scale = 2f64
+            .min(3840. / w.max(h) as f64)
+            .min(2160. / w.min(h) as f64);
+        if scale > 1.0 {
+            args.push(format!("scale={scale}:scaling-mode=nvidia"));
+        }
+    }
+    if rtx {
+        args.push("nvidia-true-hdr=yes".into())
+    }
+    if args.is_empty() {
+        return base.to_owned();
+    }
+    let sep = if base.is_empty() { "" } else { "," };
+    format!("{base}{sep}d3d11vpp={}", args.join(":"))
+}
+
+fn video_size(m: &Mpv) -> (u32, u32) {
+    let mut fallback = (0, 0);
+    for i in 0..m
+        .get("track-list/count")
+        .parse::<usize>()
+        .unwrap_or_default()
+        .min(256)
+    {
+        let prop = |key: &str| m.get(&format!("track-list/{i}/{key}"));
+        if prop("type") != "video" || prop("albumart") == "yes" {
+            continue;
+        }
+        let size = (
+            prop("demux-w").parse().unwrap_or_default(),
+            prop("demux-h").parse().unwrap_or_default(),
+        );
+        if prop("selected") == "yes" {
+            return size;
+        }
+        if fallback == (0, 0) {
+            fallback = size;
+        }
+    }
+    fallback
+}
+fn routine_hdr_notice(msg: &str) -> bool {
+    msg.contains("Tagging image output as HDR")
+        || msg.contains("the source is already HDR, not used")
+}
+fn native_hdr(gamma: &str) -> bool {
+    matches!(gamma, "pq" | "hlg" | "st2084")
+}
+
+fn configure(m: &Mpv, p: &Value) -> Result<()> {
     let hw = match field(p, "hw") {
         "no" => "no",
         "copy" => "d3d11va-copy",
@@ -63,7 +109,7 @@ fn configure(m: &Mpv, p: &Value, vf: &str) -> Result<()> {
     )?;
     m.set("target-trc", if mode == "sdr" { "srgb" } else { "auto" })?;
     m.set("target-prim", if mode == "sdr" { "bt.709" } else { "auto" })?;
-    m.set("vf", vf)
+    Ok(())
 }
 fn info(m: &Mpv) -> Value {
     let mut v = json!({});
@@ -126,7 +172,7 @@ fn info(m: &Mpv) -> Value {
     v
 }
 
-fn handle(m: &Mpv, v: &Value, vf: &str) -> Result<()> {
+fn handle(m: &Mpv, v: &Value) -> Result<()> {
     let arg = field(v, "value");
     let number = |min: f64, max: f64| {
         v["value"]
@@ -182,7 +228,7 @@ fn handle(m: &Mpv, v: &Value, vf: &str) -> Result<()> {
             ensure!(Path::new(arg).is_file(), "找不到字幕文件");
             m.command(&["sub-add", arg, "select"])
         }
-        "config" => configure(m, &v["value"], vf),
+        "config" => configure(m, &v["value"]),
         _ => Ok(()),
     }
 }
@@ -220,6 +266,8 @@ pub fn run(
         ("access-references", "no"),
         ("osc", "no"),
         ("osd-level", "0"),
+        ("screenshot-high-bit-depth", "no"),
+        ("screenshot-tag-colorspace", "no"),
         ("input-default-bindings", "no"),
         ("drag-and-drop", "no"),
         ("input-builtin-drag-and-drop", "no"),
@@ -244,6 +292,13 @@ pub fn run(
         m.option(k, v)?;
     }
     m.init()?;
+    m.hook_preloaded()?;
+    let mut base_vf = String::new();
+    let mut vsr = false;
+    let mut rtx = false;
+    let mut pending_hdr = None;
+    let mut resume = 0.;
+    let mut backdrop = crate::backdrop::Backdrop::default();
     let mut active = false;
     let mut load_paused = false;
     let mut due = Instant::now();
@@ -255,16 +310,26 @@ pub fn run(
     let mut load_start = None;
     let testing = std::env::var_os("GLASSPLAYER_TEST").is_some();
     loop {
-        match rx.recv_timeout(Duration::from_millis(if seek_start.is_some() {
-            4
-        } else if active {
-            16
-        } else {
-            55
-        })) {
+        match rx.recv_timeout(Duration::from_millis(
+            if seek_start.is_some() || load_start.is_some() {
+                4
+            } else if active {
+                16
+            } else {
+                55
+            },
+        )) {
             Ok(mut v) => {
                 match field(&v, "op") {
                     "quit" => break,
+                    "backdrop" => {
+                        if v["moved"] == true {
+                            backdrop.viewport_changed();
+                        }
+                        backdrop
+                            .resize(serde_json::from_value(v["value"].clone()).unwrap_or_default());
+                        continue;
+                    }
                     "seek" | "jump" => {
                         crate::vfg::seeking(true);
                         seek_start = Some(Instant::now());
@@ -291,13 +356,16 @@ pub fn run(
                     }
                     "config" => {
                         match filter(&v["value"], &dir) {
-                            Ok(chain) => vf = chain,
+                            Ok(chain) => {
+                                base_vf = chain;
+                                vsr = v["value"]["vsr"] == true;
+                                rtx = v["value"]["rtx"] == true;
+                            }
                             Err(e) => {
                                 send(json!({"event":"error","op":"config","text":e.to_string()}));
                                 continue;
                             }
                         }
-                        trimmed = false;
                         metadata = Some(Instant::now() + Duration::from_millis(240));
                     }
                     "prevFrame" if trimmed => {
@@ -308,18 +376,19 @@ pub fn run(
                         metadata = Some(Instant::now() + Duration::from_millis(240))
                     }
                     "play" | "stop" => {
+                        backdrop.reset();
+                        pending_hdr = None;
                         seek_start = None;
                         load_start = (v["op"] == "play").then(Instant::now);
-                        let resume = v["start"].as_f64().unwrap_or_default();
+                        resume = v["start"].as_f64().unwrap_or_default();
                         crate::vfg::seeking(resume > 0.);
-                        preroll(&m, &vf, &mut trimmed, resume)?;
                         load_paused = v["paused"] == true;
                         active = false;
                         metadata = None
                     }
                     _ => (),
                 }
-                if let Err(e) = handle(&m, &v, &vf) {
+                if let Err(e) = handle(&m, &v) {
                     crate::vfg::seeking(false);
                     send(json!({"event":"error","op":v["op"],"text":e.to_string()}))
                 }
@@ -336,11 +405,13 @@ pub fn run(
                     let l = &*(e.data as *const Log);
                     let msg = CStr::from_ptr(l.text).to_string_lossy();
                     let prefix = CStr::from_ptr(l.prefix).to_string_lossy();
-                    let detail = if msg.contains("Tagging image output as HDR") {
-                        "RTX HDR 以 1000 尼特标记输出，请核对 NVIDIA 设置。".to_string()
-                    } else {
-                        format!("{prefix} · {}", msg.trim())
-                    };
+                    let detail = format!("{prefix} · {}", msg.trim());
+                    if routine_hdr_notice(&msg) {
+                        if testing {
+                            send(json!({"event":"log","text":detail}));
+                        }
+                        continue;
+                    }
                     if prefix.contains("vapoursynth")
                         && (msg.contains("Script evaluation failed")
                             || msg.contains("Could not get")
@@ -359,6 +430,32 @@ pub fn run(
                         send(json!({"event":"log","text":detail}))
                     }
                 },
+                5 => {
+                    if let Some(rgb) = backdrop.reply(&m, e) {
+                        let _ = proxy.send_event(Msg::Backdrop(rgb));
+                    }
+                }
+                25 => {
+                    // on_preloaded runs after demux, before the first video filter graph.
+                    let id = unsafe { (*(e.data as *const Hook)).id };
+                    let (w, h) = if vsr || rtx { video_size(&m) } else { (0, 0) };
+                    // The transfer function only becomes reliable on the first
+                    // decoded frame. Even an inactive D3D11 VPP incurs an extra
+                    // upload/conversion after VFG. Avoid creating it for UHD HDR.
+                    let probe = rtx && (w.max(h) >= 3840 || w.min(h) >= 2160);
+                    pending_hdr = probe.then_some((w, h));
+                    let next = video_filters(&base_vf, vsr, rtx && !probe, w, h);
+                    if testing {
+                        send(json!({"event":"filters","w":w,"h":h,"vf":next}));
+                    }
+                    trimmed |= next != vf;
+                    vf = next;
+                    let result = preroll(&m, &vf, &mut trimmed, resume);
+                    m.resume_hook(id)?;
+                    if let Err(e) = result {
+                        send(json!({"event":"error","op":"config","text":e.to_string()}));
+                    }
+                }
                 7 => {
                     let reason = unsafe { *(e.data as *const i32) };
                     if reason == 4 {
@@ -392,7 +489,32 @@ pub fn run(
                     }
                     due = Instant::now();
                 }
-                17 | 18 => metadata = Some(Instant::now() + Duration::from_millis(350)),
+                17 | 18 => {
+                    if e.id == 17
+                        && active
+                        && let Some((w, h)) = pending_hdr
+                    {
+                        let gamma = m.get("video-params/gamma");
+                        if !gamma.is_empty() {
+                            pending_hdr = None;
+                            if !native_hdr(&gamma) {
+                                let next = video_filters(&base_vf, vsr, true, w, h);
+                                let mut reset = true;
+                                let start = if trimmed { resume } else { 0. };
+                                match preroll(&m, &next, &mut reset, start) {
+                                    Ok(()) => {
+                                        vf = next;
+                                        trimmed = reset;
+                                    }
+                                    Err(err) => {
+                                        send(json!({"event":"warning","text":err.to_string()}))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    metadata = Some(Instant::now() + Duration::from_millis(350))
+                }
                 _ => (),
             }
         }
@@ -417,6 +539,17 @@ pub fn run(
             ] {
                 s[key] = json!(m.get(key))
             }
+            if load_start.is_none()
+                && seek_start.is_none()
+                && s["seeking"] == "no"
+                && let Some(rgb) = backdrop.request(
+                    &m,
+                    field(&s, "time-pos"),
+                    s["pause"] == "no" && (vfg > 1 || (vfg == 0 && !base_vf.is_empty())),
+                )
+            {
+                let _ = proxy.send_event(Msg::Backdrop(rgb));
+            }
             send(s);
             due = Instant::now() + Duration::from_millis(120)
         }
@@ -430,16 +563,48 @@ mod tests {
     use super::*;
     #[test]
     fn separate_filters() {
-        let d = Path::new(".");
-        assert_eq!(filter(&json!({}), d).unwrap(), "");
+        assert_eq!(video_filters("", false, false, 1920, 1080), "");
         assert_eq!(
-            filter(&json!({"rtx":true}), d).unwrap(),
+            video_filters("", false, true, 1920, 1080),
             "d3d11vpp=nvidia-true-hdr=yes"
         );
         assert_eq!(
-            filter(&json!({"rtx":true,"vsr":true}), d).unwrap(),
+            video_filters("", true, true, 1920, 1080),
             "d3d11vpp=scale=2:scaling-mode=nvidia:nvidia-true-hdr=yes"
         );
-        assert!(!filter(&json!({"vsr":true}), d).unwrap().contains("hdr"));
+        assert_eq!(
+            video_filters("vfg", true, false, 2560, 1440),
+            "vfg,d3d11vpp=scale=1.5:scaling-mode=nvidia"
+        );
+    }
+    #[test]
+    fn no_unnecessary_upscale() {
+        for (w, h) in [
+            (3840, 2160),
+            (3840, 1600),
+            (2160, 3840),
+            (4096, 2160),
+            (7680, 4320),
+            (0, 0),
+        ] {
+            assert_eq!(video_filters("vfg", true, false, w, h), "vfg");
+            assert_eq!(
+                video_filters("vfg", true, true, w, h),
+                "vfg,d3d11vpp=nvidia-true-hdr=yes"
+            );
+        }
+    }
+    #[test]
+    fn hdr_transfer_functions() {
+        assert!(native_hdr("pq") && native_hdr("hlg"));
+        assert!(!native_hdr("bt.1886"));
+    }
+    #[test]
+    fn suppress_only_routine_hdr_messages() {
+        assert!(routine_hdr_notice("Tagging image output as HDR"));
+        assert!(routine_hdr_notice(
+            "NVIDIA RTX Video HDR requested, but the source is already HDR, not used."
+        ));
+        assert!(!routine_hdr_notice("NVIDIA RTX Video HDR filter failed"));
     }
 }

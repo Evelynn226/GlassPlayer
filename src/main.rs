@@ -1,11 +1,14 @@
 #![windows_subsystem = "windows"]
+mod backdrop;
 mod instance;
 mod look;
 mod mpv;
+mod overlays;
 mod placement;
 mod player;
 mod preview;
 mod render;
+mod session;
 mod shell;
 mod update;
 mod vfg;
@@ -30,6 +33,7 @@ use wry::{WebContext, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindow
 enum Msg {
     Call(Value),
     Send(Value),
+    Backdrop(backdrop::Samples),
     Closed,
     FlushDrop,
     Open(Vec<PathBuf>),
@@ -227,11 +231,18 @@ fn run() -> Result<()> {
         .and_then(|s| serde_json::from_slice(&s).ok())
         .filter(Value::is_object)
         .unwrap_or(json!({}));
+    let force_new = env::args_os().nth(1).is_some_and(|a| a == "--new-window");
     let initial: Vec<_> = env::args_os()
-        .skip(1)
+        .skip(if force_new { 2 } else { 1 })
         .filter_map(|p| std::path::absolute(p).ok())
         .collect();
-    let Some(lock) = instance::acquire(&data, &initial)? else {
+    let external_video = initial.iter().any(|f| {
+        f.extension()
+            .is_some_and(|ext| VIDEO.contains(&ext.to_string_lossy().to_ascii_lowercase().as_str()))
+    });
+    let new_window =
+        force_new || (external_video && state["session"]["prefs"]["externalOpen"] != "current");
+    let Some(lock) = instance::acquire(&data, &initial, new_window)? else {
         return Ok(());
     };
     let events = EventLoopBuilder::<Msg>::with_user_event().build();
@@ -249,6 +260,7 @@ fn run() -> Result<()> {
         .with_window_icon(Icon::from_resource(1, None).ok());
     let win = placement::restore(builder, display, &state["window"]).build(&events)?;
     let h = win.hwnd();
+    let secondary = lock.secondary;
     let cloaked = look::cloak(h, true);
     rf_glass::set_opening(h, true);
     if cloaked {
@@ -261,10 +273,12 @@ fn run() -> Result<()> {
     if !prefs.is_object() {
         prefs = json!({"dark":true,"tint":74,"frost":65})
     }
-    look::look(h, &prefs);
+    let mut acrylic = win.is_maximized();
+    look::look(h, &prefs, acrylic);
     let mut context = WebContext::new(Some(data.join("WebView2")));
     let proxy = events.create_proxy();
     instance::listen(data.clone(), proxy.clone());
+    overlays::watch_top(h, proxy.clone());
     let initial = if initial.iter().any(|p| p.is_dir()) {
         scan(proxy.clone(), initial, false);
         vec![]
@@ -277,7 +291,9 @@ fn run() -> Result<()> {
         .replace("<!--icon-->", include_str!("../assets/player.svg"))
         .replace("/*js*/", include_str!("../ui/app.js"))
         .replace("/*library*/", include_str!("../ui/library.js"))
-        .replace("/*controls*/", include_str!("../ui/controls.js"));
+        .replace("/*controls*/", include_str!("../ui/controls.js"))
+        .replace("/*panels*/", include_str!("../ui/panels.js"))
+        .replace("/*grips*/", include_str!("../ui/grips.css"));
     let first = std::cell::Cell::new(true);
     let web = WebViewBuilder::new_with_web_context(&mut context)
         .with_transparent(true)
@@ -321,7 +337,11 @@ fn run() -> Result<()> {
     let card_proxy = proxy.clone();
     let card = WebViewBuilder::new()
         .with_environment(web.environment())
-        .with_html(include_str!("../ui/card.html"))
+        .with_html(
+            include_str!("../ui/card.html")
+                .replace("/*panels*/", include_str!("../ui/panels.js"))
+                .replace("/*grips*/", include_str!("../ui/grips.css")),
+        )
         .with_focused(false)
         .with_visible(false)
         .with_transparent(true)
@@ -333,7 +353,7 @@ fn run() -> Result<()> {
             if let Ok(v) = serde_json::from_str::<Value>(req.body())
                 && matches!(
                     field(&v, "op"),
-                    "cardReady" | "cardHeight" | "cardAction" | "cardKey"
+                    "cardReady" | "cardHeight" | "cardResize" | "cardAction" | "cardKey"
                 )
             {
                 let _ = card_proxy.send_event(Msg::Call(v));
@@ -344,9 +364,7 @@ fn run() -> Result<()> {
     listen_files(&card, proxy.clone())?;
     let mut card_ready = false;
     let mut card_data = Value::Null;
-    let mut card_height = 0;
-    let mut card_visible = false;
-    let mut stage = [0i32; 4];
+    let mut overlays = overlays::Overlays::default();
     let mut drops = vec![];
     let mut revealed = false;
     let mut glass_wait = false;
@@ -367,9 +385,14 @@ fn run() -> Result<()> {
     let mut full = false;
     let mut ready = false;
     let mut pending = vec![];
-    let trace = test
-        .as_ref()
-        .and_then(|p| fs::File::create(p.join("trace.jsonl")).ok());
+    let trace = test.as_ref().and_then(|p| {
+        fs::File::create(p.join(if secondary {
+            format!("trace-{}.jsonl", std::process::id())
+        } else {
+            "trace.jsonl".into()
+        }))
+        .ok()
+    });
     let handler = move |e: Event<Msg>,
                         _: &tao::event_loop::EventLoopWindowTarget<Msg>,
                         flow: &mut ControlFlow| {
@@ -381,74 +404,14 @@ fn run() -> Result<()> {
             }
             let _ = web.evaluate_script(&format!("window.receive?.({v})"));
         };
-        let h_main = h;
-        let position_card = |stage: [i32; 4], height: i32, show: bool, visible: &mut bool| {
-            let scale = win.scale_factor();
-            let px = |n: f64| (n * scale).round() as i32;
-            let [x, y, w, h] = stage;
-            let inset = px(13.);
-            let width = px(332.).min(w - 2 * inset);
-            let height = height.min(h - 2 * inset);
-            let show = show && width > 0 && height > 0;
-            // Expose the main rf-glass surface underneath the transparent
-            // information card. Keep mpv's swapchain size and HDR path intact.
-            if show || *visible {
-                look::lens(
-                    h_main,
-                    &json!({"settings":true,"radius":px(11.),
-                    "rect":show.then_some([x+inset,y+inset,width,height])}),
-                );
-                unsafe {
-                    use windows_sys::Win32::Graphics::Gdi::*;
-                    if show {
-                        let area = CreateRectRgn(0, 0, w, h);
-                        let cut = CreateRoundRectRgn(
-                            inset,
-                            inset,
-                            inset + width + 1,
-                            inset + height + 1,
-                            px(22.),
-                            px(22.),
-                        );
-                        CombineRgn(area, area, cut, RGN_DIFF);
-                        DeleteObject(cut);
-                        if SetWindowRgn(video as _, area, 1) == 0 {
-                            DeleteObject(area);
-                        }
-                    } else {
-                        SetWindowRgn(video as _, std::ptr::null_mut(), 1);
-                    }
-                }
+        let mut sync_frame = |full: bool, ready: bool| {
+            let max = win.is_maximized();
+            if acrylic != (max && !full) {
+                acrylic = max && !full;
+                look::frame(h, acrylic);
             }
-            if show {
-                let _ = card.set_bounds(wry::Rect {
-                    position: wry::dpi::PhysicalPosition::new(x + inset, y + inset).into(),
-                    size: wry::dpi::PhysicalSize::new(width as u32, height as u32).into(),
-                });
-                unsafe {
-                    use windows_sys::Win32::Graphics::Gdi::*;
-                    let hwnd = card.hwnd().0;
-                    let r = CreateRoundRectRgn(0, 0, width + 1, height + 1, px(22.), px(22.));
-                    if SetWindowRgn(hwnd, r, 1) == 0 {
-                        DeleteObject(r);
-                    }
-                    SetWindowPos(
-                        hwnd,
-                        HWND_TOP,
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                    );
-                }
-            }
-            if *visible != show {
-                let _ = card.set_visible(show);
-                *visible = show;
-                if !show {
-                    let _ = web.focus();
-                }
+            if ready {
+                send(&json!({"event":"size","max":max,"full":full}))
             }
         };
         let v = match e {
@@ -492,7 +455,7 @@ fn run() -> Result<()> {
                         ..
                     },
                 ..
-            } if stage[2] > 0 => {
+            } if overlays.stage[2] > 0 => {
                 let _ = web.focus();
                 if matches!(button, MouseButton::Left | MouseButton::Right) {
                     send(&json!({"event":"videoClick","right":button==MouseButton::Right}))
@@ -507,6 +470,16 @@ fn run() -> Result<()> {
                 return;
             }
             Event::WindowEvent {
+                event: WindowEvent::Focused(true),
+                ..
+            } => {
+                lock.focused();
+                if ready && revealed {
+                    send(&json!({"event":"focused"}));
+                }
+                return;
+            }
+            Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
             } => json!({"op":"quit"}),
@@ -517,8 +490,20 @@ fn run() -> Result<()> {
                 if !full && !closing {
                     placement::capture(&win, &mut state["window"])
                 }
-                if ready {
-                    send(&json!({"event":"size","max":win.is_maximized(),"full":full}))
+                sync_frame(full, ready);
+                return;
+            }
+            Event::UserEvent(Msg::Backdrop(samples)) => {
+                for (index, sample) in samples.iter().enumerate() {
+                    if let Some(rgb) = sample
+                        && overlays.regions[index].is_some()
+                    {
+                        let view = if index == 0 { &card } else { &web };
+                        let _ = view.evaluate_script(&format!("backdrop('{rgb}')"));
+                        if let Some(mut f) = trace.as_ref() {
+                            let _ = writeln!(f, "{}", json!({"event":"backdrop","index":index}));
+                        }
+                    }
                 }
                 return;
             }
@@ -564,7 +549,7 @@ fn run() -> Result<()> {
             "ready" => {
                 ready = true;
                 send(
-                    &json!({"event":"init","version":env!("CARGO_PKG_VERSION"),"doubleClick":unsafe{windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime()},"session":state["session"],"paths":initial,"fonts":look::fonts(),"max":win.is_maximized(),"menu":shell::has_menu(&dir),"thumb":shell::enabled(),"vfg":vfg}),
+                    &json!({"event":"init","version":env!("CARGO_PKG_VERSION"),"doubleClick":unsafe{windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime()},"session":state["session"],"secondary":secondary,"paths":initial,"fonts":look::fonts(),"max":win.is_maximized(),"menu":shell::has_menu(&dir),"thumb":shell::enabled(),"vfg":vfg}),
                 );
                 for msg in pending.drain(..) {
                     send(&msg)
@@ -632,7 +617,11 @@ fn run() -> Result<()> {
                 win.set_focus();
                 let _ = web.focus();
                 if let Some(d) = &test
-                    && let Ok(script) = fs::read_to_string(d.join("test.js"))
+                    && let Ok(script) = fs::read_to_string(d.join(if secondary {
+                        "secondary.js"
+                    } else {
+                        "test.js"
+                    }))
                 {
                     let _ = web.evaluate_script(&script);
                 }
@@ -641,60 +630,68 @@ fn run() -> Result<()> {
                 let _ = previews.send(v);
             }
             "save" => {
-                state["session"] = val.clone();
-                if let Err(err) = save(&path, &state) {
-                    send(&json!({"event":"error","text":err.to_string()}))
+                match session::commit(&path, &mut state, val, !secondary, field(&v, "edited")) {
+                    Ok(saved) => {
+                        let mut sync = json!({"event":"sessionSync","revision":v["revision"]});
+                        for k in session::SHARED {
+                            if saved["prefs"][k] != val["prefs"][k] {
+                                sync[k] = saved["prefs"][k].clone();
+                            }
+                        }
+                        if saved["history"] != val["history"] {
+                            sync["history"] = saved["history"].clone();
+                        }
+                        if sync.as_object().unwrap().len() > 2 {
+                            send(&sync)
+                        }
+                    }
+                    Err(err) => send(&json!({"event":"error","text":err.to_string()})),
                 }
             }
-            "stage" => unsafe {
-                if !val.is_array() {
-                    stage = [0; 4];
-                    ShowWindow(video as _, SW_HIDE);
+            "newWindow" => {
+                let file = Path::new(field(&v, "value"));
+                if file.is_absolute() && file.is_file() {
+                    if let Err(err) = std::process::Command::new(dir.join("GlassPlayer.exe"))
+                        .arg("--new-window")
+                        .arg(file)
+                        .spawn()
+                    {
+                        send(&json!({"event":"error","text":err.to_string()}))
+                    }
                 } else {
-                    let n = |i: usize| val[i].as_i64().unwrap_or(0) as i32;
-                    // WebView2 rounds the viewport to CSS pixels. Snap only
-                    // edges touching the client boundary, not the sidebar.
-                    stage = placement::video_rect(
-                        [n(0), n(1), n(2), n(3)],
-                        win.inner_size(),
-                        win.scale_factor(),
-                    );
-                    let [x, y, width, height] = stage;
-                    SetWindowPos(
-                        video as _,
-                        if card_visible {
-                            card.hwnd().0
-                        } else {
-                            HWND_TOP
-                        },
-                        x,
-                        y,
-                        width,
-                        height,
-                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    send(&json!({"event":"error","text":"找不到视频文件"}))
+                }
+            }
+            "stage" => {
+                let old_stage = overlays.stage;
+                overlays.layout(&win, video, &web, &card, &v);
+                let regions = if v["glass"] == true {
+                    overlays.regions
+                } else {
+                    [None; 2]
+                };
+                let _ = tx.send(
+                    json!({"op":"backdrop","value":regions,"moved":old_stage != overlays.stage}),
+                );
+                if let Some(mut f) = trace.as_ref() {
+                    let _ = writeln!(
+                        f,
+                        "{}",
+                        json!({"event":"layout","bar":overlays.bar,"stage":overlays.stage,"regions":overlays.regions})
                     );
                 }
-                position_card(stage, card_height, !card_data.is_null(), &mut card_visible);
-            },
+            }
             "cardReady" | "card" => {
                 if field(&v, "op") == "cardReady" {
                     card_ready = true
                 } else {
                     card_data = val.clone()
                 }
-                if card_data.is_null() {
-                    position_card(stage, 0, false, &mut card_visible);
-                } else if card_ready {
+                if card_ready && !card_data.is_null() {
                     let _ = card.evaluate_script(&format!("draw({card_data})"));
-                    if !card_visible && card_height > 0 {
-                        position_card(stage, card_height, true, &mut card_visible);
-                    }
                 }
             }
-            "cardHeight" => {
-                card_height = val.as_i64().unwrap_or_default().clamp(0, 16000) as i32;
-                position_card(stage, card_height, !card_data.is_null(), &mut card_visible);
-            }
+            "cardHeight" | "cardResize" => send(&json!({"event":v["op"],"value":val})),
             "cardKey" | "cardAction" => {
                 let _ = web.focus();
                 send(&json!({"event":v["op"],"value":val}))
@@ -716,13 +713,7 @@ fn run() -> Result<()> {
                     send(&json!({"event":"error","text":err.to_string()}))
                 }
             }
-            "look" => {
-                look::look(h, val);
-                if card_visible {
-                    position_card(stage, card_height, true, &mut card_visible);
-                }
-            }
-            "lens" => look::lens(h, val),
+            "look" => look::look(h, val, acrylic),
             "status" => send(
                 &json!({"event":"status","data":look::status(h),"seq":rf_glass::present_seq(h)}),
             ),
@@ -790,7 +781,7 @@ fn run() -> Result<()> {
                         4,
                     );
                 }
-                send(&json!({"event":"size","max":win.is_maximized(),"full":full}))
+                sync_frame(full, ready);
             }
             "drag" => {
                 if !full {
@@ -852,7 +843,8 @@ fn run() -> Result<()> {
                 if !full {
                     placement::capture(&win, &mut state["window"])
                 }
-                let _ = save(&path, &state);
+                let session = state["session"].clone();
+                let _ = session::commit(&path, &mut state, &session, !secondary, "");
                 look::cloak(h, true);
                 win.set_visible(false);
                 rf_glass::detach(h);

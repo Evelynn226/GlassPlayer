@@ -55,20 +55,18 @@ pub fn cloak(hwnd: isize, hidden: bool) -> bool {
     }
     ok
 }
-pub fn lens(hwnd: isize, v: &Value) {
-    let slot = if v["settings"] == true { 1 } else { 0 };
-    let lens = serde_json::from_value::<[f32; 4]>(v["rect"].clone())
-        .ok()
-        .map(|rect| rf_glass::LensSpec {
-            key: 1,
-            rect,
-            clip: rect,
-            radius: v["radius"].as_f64().unwrap_or(13.) as f32,
-        });
-    rf_glass::set_lens(hwnd, slot, lens, false);
+// Use a single sheet behind the controls and idle sidebar. A second lens
+// would add its own one-pixel highlight around the panel.
+pub fn frame(hwnd: isize, maximized: bool) {
+    let mut effects = rf_glass::GlassEffects::default();
+    if maximized {
+        effects.rim_edges = [0.; 4];
+        effects.acrylic = 1.;
+    }
+    rf_glass::set_effects(hwnd, effects);
 }
 
-pub fn look(hwnd: isize, v: &Value) {
+pub fn look(hwnd: isize, v: &Value, maximized: bool) {
     let dark = v["dark"] == true;
     let dwm = |id, n: i32| unsafe {
         windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
@@ -102,6 +100,7 @@ pub fn look(hwnd: isize, v: &Value) {
     } else {
         rf_glass::attach(hwnd, dark);
     }
+    frame(hwnd, maximized);
 }
 pub fn status(hwnd: isize) -> Value {
     use rf_glass::GlassState::*;

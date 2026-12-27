@@ -21,6 +21,11 @@ pub struct Log {
     pub level: Str,
     pub text: Str,
 }
+#[repr(C)]
+pub struct Hook {
+    pub name: Str,
+    pub id: u64,
+}
 pub struct Mpv {
     pub handle: Handle,
     module: Handle,
@@ -89,6 +94,23 @@ impl Mpv {
             log(self.handle, c"warn".as_ptr());
         }
         Ok(())
+    }
+    pub fn hook_preloaded(&self) -> Result<()> {
+        unsafe {
+            let add: unsafe extern "C" fn(Handle, u64, Str, i32) -> i32 =
+                self.symbol(c"mpv_hook_add")?;
+            self.check(
+                add(self.handle, 0, c"on_preloaded".as_ptr(), 0),
+                "mpv_hook_add",
+            )
+        }
+    }
+    pub fn resume_hook(&self, id: u64) -> Result<()> {
+        unsafe {
+            let resume: unsafe extern "C" fn(Handle, u64) -> i32 =
+                self.symbol(c"mpv_hook_continue")?;
+            self.check(resume(self.handle, id), "mpv_hook_continue")
+        }
     }
     pub fn command(&self, args: &[&str]) -> Result<()> {
         let args_c: Vec<_> = args

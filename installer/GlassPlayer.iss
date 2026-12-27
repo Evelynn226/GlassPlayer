@@ -1,4 +1,4 @@
-#define Version "0.3.0"
+#define Version "0.4.0"
 #define Payload "..\target\installer\"
 [Setup]
 AppId={{4B6D1C2A-CAD3-438D-AB9B-91CBDBE66718}

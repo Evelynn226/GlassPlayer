@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <algorithm>
+#include <mutex>
 #define getVSScriptAPI unusedVSScriptAPI
 #include "VSScript4.h"
 #undef getVSScriptAPI
@@ -68,6 +69,55 @@ struct Runtime {
 static Runtime& runtime(){static Runtime rt;return rt;}
 
 static const VSAPI *vs=nullptr;
+// The VFG bridge already has a CPU copy of each source frame. Sample a
+// low-resolution color field here rather than reading back a UHD swap chain.
+static std::atomic<bool> requested{false};
+static std::mutex gridLock;
+using Grid=std::array<uint8_t,160*90*4>;
+static Grid grid;
+static bool fresh=false;
+VS_EXTERNAL_API(int) glassVfgBackdrop(uint8_t *dst,size_t len) noexcept {
+    std::lock_guard guard(gridLock);
+    requested.store(dst!=nullptr);
+    if(!dst){fresh=false;return 0;}
+    if(!fresh || len!=grid.size())return 0;
+    std::copy(grid.begin(),grid.end(),dst);
+    fresh=false;
+    return 1;
+}
+static void sample(const VSFrame *frame,const VSVideoInfo& vi){
+    if(!requested.exchange(false))return;
+    Grid pixels{};
+    const auto &f=vi.format;
+    const uint8_t *plane[3];
+    ptrdiff_t stride[3];
+    for(int c=0;c<3;c++){
+        plane[c]=vs->getReadPtr(frame,c);
+        stride[c]=vs->getStride(frame,c);
+    }
+    auto props=vs->getFramePropertiesRO(frame);
+    int err=0;
+    bool wide=vs->mapGetInt(props,"_ColorSpace",0,&err)==9;
+    bool limited=vs->mapGetInt(props,"_ColorRange",0,&err)!=0||err;
+    auto byte=[](float v){return uint8_t(std::clamp(v,0.f,255.f));};
+    for(int j=0;j<90;j++)for(int i=0;i<160;i++){
+        int x=(2*i+1)*vi.width/320,y=(2*j+1)*vi.height/180;
+        auto read=[&](int c){
+            auto row=plane[c]+stride[c]*(y>>(c?f.subSamplingH:0));
+            int col=x>>(c?f.subSamplingW:0);
+            return f.bitsPerSample==10?reinterpret_cast<const uint16_t*>(row)[col]*.25f:float(row[col]);
+        };
+        float l=read(0),u=read(1)-128,v=read(2)-128;
+        if(limited){l=(l-16)*1.16438f;u*=1.1384f;v*=1.1384f;}
+        auto p=pixels.data()+4*(160*j+i);
+        p[0]=byte(l+v*(wide?1.4746f:1.5748f));
+        p[1]=byte(l-u*(wide?.16455f:.18732f)-v*(wide?.57135f:.46812f));
+        p[2]=byte(l+u*(wide?1.8814f:1.8556f));
+    }
+    std::lock_guard guard(gridLock);
+    grid=pixels;
+    fresh=true;
+}
 struct Params{Ptr plane,rgb;int w,h,sx,sy,ten,limited;float kr,kb;};
 static_assert(sizeof(Params)==48);
 struct Effect{
@@ -141,7 +191,7 @@ struct Effect{
         Ptr args[]={&p,&inverse};
         CHECK(r.cuLaunchKernel(kernel,(p.w+15)/16,(p.h+15)/16,1,16,16,1,0,cuda,args,nullptr));
     }
-    void interpolate(const VSFrame *a,const VSFrame *b,VSFrame *out,int step){
+    void interpolate(const VSFrame *a,const VSFrame *b,VSFrame *out,int step,bool reuse){
         CHECK(r.cudaSetDevice(0));
         auto props=vs->getFramePropertiesRO(a);
         int err=0;
@@ -150,9 +200,12 @@ struct Effect{
         p.kr=0.2126f;p.kb=0.0722f;
         if(cs==9){p.kr=.2627f;p.kb=.0593f;}
         if(cs==5||cs==6){p.kr=.299f;p.kb=.114f;}
-        // mpv requests a single output at a time, in presentation order.
+        // Higher multipliers use one in-flight request to keep steps in order.
         if(step==1){
-            transfer(a,nullptr);launch(0);
+            // B from the previous adjacent pair is A for this pair. Keep it
+            // on the GPU. The two effect bindings stay at fixed addresses.
+            if(reuse)CHECK(r.cudaMemcpy2DAsync(rgb[0],p.w*4,rgb[1],p.w*4,p.w*4,p.h,3,cuda));
+            else {transfer(a,nullptr);launch(0);}
             transfer(b,nullptr);launch(1);
         }
         CHECK(r.NvVFX_SetU32(fx,"FrameIndex",step));
@@ -190,6 +243,8 @@ struct VSScript {
     bool reported=false;
     bool failed=false;
     int preroll=0;
+    bool started=false;
+    int lastPair=-2;
     int multiplier=2;
     // user-data carries numeric settings only. Nonpositive targets mean
     // refresh rate (0) or half refresh when >=100 Hz (-1).
@@ -219,10 +274,13 @@ struct Frame {
 };
 static const VSFrame* VS_CC getFrame(int n,int reason,void* data,void**,VSFrameContext* ctx,VSCore* core,const VSAPI*) {
     auto *s=static_cast<VSScript*>(data);
-    // mpv discards decoded frames leading up to an exact seek. Forward these
-    // with their original durations. With concurrent-frames=1, this prefix
-    // grows in order until playback restarts, then the ratio stays constant.
-    if(reason==arInitial && n==s->preroll && seeking.load())++s->preroll;
+    // Before playback restarts, return the contiguous prefix at the source
+    // rate. Requests can arrive out of order, so freeze the boundary once
+    // interpolation starts. fmUnordered serializes access to this state.
+    if(reason==arInitial && !s->started){
+        if(seeking.load())s->preroll=std::max(s->preroll,n+1);
+        else s->started=true;
+    }
     if(n<s->preroll){
         if(reason==arInitial)vs->requestFrameFilter(n,s->src,ctx);
         if(reason==arAllFramesReady)return vs->getFrameFilter(n,s->src,ctx);
@@ -242,12 +300,13 @@ static const VSFrame* VS_CC getFrame(int n,int reason,void* data,void**,VSFrameC
     try{
         if(!out)throw std::runtime_error("No memory for VFG frame");
         if(b.ptr){
-            s->effect->interpolate(a.ptr,b.ptr,out,step);
+            s->effect->interpolate(a.ptr,b.ptr,out,step,index==s->lastPair+1);
+            s->lastPair=index;
             if(!s->reported){
                 report(vi.format.bitsPerSample==10?"NvVFX_Run OK RGB10A2":"NvVFX_Run OK RGBA8");
                 s->reported=true;active.store(s->multiplier);
             }
-        }
+        }else sample(a.ptr,vi);
         auto props=vs->getFramePropertiesRW(out);
         int err=0;
         auto den=vs->mapGetInt(props,"_DurationDen",0,&err);

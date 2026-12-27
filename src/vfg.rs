@@ -248,6 +248,19 @@ fn export(name: &std::ffi::CStr) -> windows_sys::Win32::Foundation::FARPROC {
         }
     }
 }
+pub fn backdrop(buffer: &mut [u8]) -> bool {
+    if let Some(f) = export(c"glassVfgBackdrop") {
+        let copy: unsafe extern "C" fn(*mut u8, usize) -> i32 = unsafe { std::mem::transmute(f) };
+        let ptr = if buffer.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            buffer.as_mut_ptr()
+        };
+        unsafe { copy(ptr, buffer.len()) != 0 }
+    } else {
+        false
+    }
+}
 pub fn release() {
     if let Some(f) = export(c"glassVfgRelease") {
         let free: unsafe extern "C" fn() = unsafe { std::mem::transmute(f) };
