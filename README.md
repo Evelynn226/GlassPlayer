@@ -3,8 +3,8 @@
 </p>
 <h1 align="center">GlassPlayer</h1>
 <p align="center">
-  用 Rust 和 libmpv 编写的 Windows 本地视频播放器。<br>
-  支持实时玻璃界面、硬件解码、原生 HDR 输出与 Dolby Vision 色调映射，可选 NVIDIA RTX 超分辨率、视频 HDR 和 VFG 插帧。
+  用 Rust 和 libmpv 编写的 Windows 本地视频播放器<br>
+  支持实时玻璃界面、硬件解码、原生 HDR 输出与 Dolby Vision 色调映射<br>可选 NVIDIA RTX 超分辨率、视频 HDR 和 VFG 插帧
 </p>
 <p align="center">
   <strong>简体中文</strong> · <a href="./README.en.md">English</a>
