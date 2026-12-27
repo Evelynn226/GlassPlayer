@@ -10,7 +10,6 @@
   <a href="./README.md">简体中文</a> · <strong>English</strong>
 </p>
 <p align="center">
-  <a href="https://github.com/Evelynn226/GlassPlayer/releases"><strong>Download for Windows x64</strong></a> ·
   <a href="#playlists">Playlists</a> ·
   <a href="#glass-effects">Glass effects</a> ·
   <a href="#video-and-color">Video and color</a> ·
