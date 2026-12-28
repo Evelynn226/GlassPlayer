@@ -3,7 +3,7 @@
 </p>
 <h1 align="center">GlassPlayer</h1>
 <p align="center">
-  用 Rust 和 libmpv 编写的 Windows 本地视频播放器<br>
+  用 Rust 编写的 Windows 本地视频播放器，采用 <strong><a href="https://github.com/gelenmedya/rf-gpui">GPUI 原生界面</a></strong> 和 libmpv 播放引擎<br>
   支持实时玻璃界面、硬件解码、原生 HDR 输出与 Dolby Vision 色调映射<br>可选 NVIDIA RTX 超分辨率、视频 HDR 和 VFG 插帧
 </p>
 <p align="center">
@@ -36,17 +36,17 @@
 ## 开始使用
 
 1. 从 [Releases](https://github.com/Evelynn226/GlassPlayer/releases) 获取安装程序。
-2. 选择当前账户可写的安装目录，例如 `D:\GlassPlayer`。安装无需管理员权限，也无需额外安装编解码器包。
+2. 选择当前账户可写的安装目录，例如 `D:\GlassPlayer`。安装无需管理员权限，也无需额外安装编解码器包。从 0.4.x 升级时，请先关闭播放器，选择原安装目录覆盖安装，即可保留设置、播放列表、历史记录和已下载的 VFG 组件。
 3. 按 **Ctrl + O** 打开视频，也可以拖入文件或文件夹。按 **T** 切换音轨、选择字幕或加载本地字幕。
 
-支持 Windows 10 2004（内部版本 19041）及以上的 x64 系统，推荐 Windows 11。请确保已安装 [WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/) 和近期显卡驱动。普通播放无需 NVIDIA 显卡。
-> GlassPlayer仅在NVDIA显卡的平台做测试，其他平台有Bug请反馈到Issues<br>
+支持 Windows 10 2004（内部版本 19041）及以上的 x64 系统，推荐 Windows 11。从 **1.0.0** 起，GlassPlayer 不再依赖 WebView2 运行时。建议使用近期显卡驱动。普通播放无需 NVIDIA 显卡。
+> GlassPlayer 目前仅在配备 NVIDIA 显卡的电脑上测试过。其他平台如遇问题，欢迎反馈到 [Issues](https://github.com/Evelynn226/GlassPlayer/issues)。
 
 ## 播放列表
 
 启动时默认显示播放列表。右下角的 **历史（H）** 和 **列表（L）** 可以随时切换。在「设置 → 外观」可以把启动页改成播放历史，也可以固定顶部工具栏。默认将鼠标移到窗口顶部才会显示工具栏。
 
-点「添加视频」将文件追加到当前列表，或点「添加文件夹」为整部剧建立一个标签。点季名可以逐层展开或收起子文件夹。折叠状态会保留，连播顺序不受影响。下方的细线表示观看进度，「上次」标出最近播放的视频。
+点「添加视频」将文件追加到当前列表，或点「添加文件夹」为整部剧建立一个标签。也可以一次勾选多个文件夹，每个文件夹单独建一个标签。扫描在后台进行，列表会显示已找到的视频数量，随时可以取消。点季名可以逐层展开或收起子文件夹。折叠状态会保留，连播顺序不受影响。下方的细线表示观看进度，「上次」标出最近播放的视频。
 
 右键点击视频，或点击条目上的「⋯」可在新窗口打开。从资源管理器打开视频也默认使用新窗口，可在「设置 → 系统 → 外部视频打开方式」改为「当前窗口」。重新启动后会恢复上次使用的倍速。
 
@@ -60,7 +60,7 @@
 
 ## 玻璃效果
 
-[rf-glass](https://github.com/gelenmedya/rustyfiles/tree/63fc05072b71a05a74ba8441cfd3857201500262/crates/rf-glass) 实时渲染窗口背后的桌面。视频由 libmpv 在独立的 D3D11 窗口中绘制，调节玻璃的饱和度或色调浓度不会改变影片颜色。宽高比不同时会保留黑边，画面不会被拉伸或裁切。
+GlassPlayer 使用 RustyFiles 的 GPUI 分支 [rf-gpui](https://github.com/gelenmedya/rf-gpui) 绘制播放控制栏、播放列表、设置和视频信息卡。[rf-glass](https://github.com/gelenmedya/rustyfiles/tree/63fc05072b71a05a74ba8441cfd3857201500262/crates/rf-glass) 实时渲染窗口背后的桌面。视频由 libmpv 在独立的 D3D11 窗口中绘制，调节玻璃的饱和度或色调浓度不会改变影片颜色。宽高比不同时会保留黑边，画面不会被拉伸或裁切。
 
 ![浅色主题下的蓝色湖景，右侧设置面板可以切换主题、字体和字号，并调节四项玻璃参数](docs/images/appearance.webp)
 
@@ -78,7 +78,7 @@
 
 ## 跳转与倍速
 
-**快速找场景，精确看细节。** 默认点击进度条会跳到附近的关键帧，按 **← / →** 会精确后退或前进 5 秒。遇到关键帧相隔很远的视频，按住 **Shift** 再点击进度条即可按时间定位。按住 **Shift** 再按方向键则临时使用快速定位。
+**快速找场景，精确看细节。** 默认点击进度条会先跳到附近的关键帧，若与目标时间相差超过 1.5 秒，播放器会自动精确定位。按 **← / →** 会精确后退或前进 5 秒。遇到关键帧相隔很远的视频，按住 **Shift** 再点击进度条即可按时间定位。按住 **Shift** 再按方向键则临时使用快速定位。
 
 可以在「设置 → 跳转」分别设置前进和后退的秒数（1–600 秒）。例如，看课程时可以把后退设为 3 秒，前进设为 15 秒。
 
@@ -102,13 +102,13 @@
 | 视频编码 | H.264 / AVC、H.265 / HEVC、VP8、VP9、AV1 |
 | 外挂字幕 | SRT、ASS、SSA、VTT、SUB、IDX、SUP，可自动查找同名字幕或直接拖入 |
 
-默认优先使用 D3D11 硬件解码。编码、位深、色度采样或分辨率超出显卡能力时可回退到软件解码。遇到画面异常，可在「设置 → 播放与输出」尝试「D3D11 回读」或「软件解码」。
+默认优先使用 D3D11 硬件解码。编码、位深、色度采样或分辨率超出显卡能力时可回退到软件解码。遇到画面异常，可在「设置 → 跳转 → 播放与输出」尝试「D3D11 回读」或「软件解码」。
 
 `.mpv` 和 `.mvp` 文件按内容识别。部分 `.mvp` 是剪辑工程，需要在原软件中导出为视频。加密或受 DRM 保护的内容不在支持范围内。
 
 ### HDR 与 Dolby Vision
 
-默认使用「适配显示器」。在「设置 → 播放与输出 → HDR」中可切换输出方式。
+默认使用「适配显示器」。在「设置 → 跳转 → 播放与输出 → HDR」中可切换输出方式。
 
 - **原生 HDR 输出** 需要先开启 Windows HDR，并确保显示器和整条输出链路支持 HDR。播放器会向显示端提供片源色彩空间和静态元数据提示。
 - **映射到 SDR** 适用于普通显示器，可将高光压缩到 SDR 的显示范围。
@@ -169,7 +169,7 @@
 
 ## 从源码构建
 
-准备 Windows x64、Rust stable MSVC、Visual Studio C++ 生成工具、Windows SDK、PowerShell、curl 和支持 7z 的 tar。首次构建需要联网获取依赖，包括固定版本的 rf-glass、libmpv 和 VapourSynth。构建脚本会校验下载的二进制归档。
+准备 Windows x64、Rust stable MSVC、Visual Studio C++ 生成工具、Windows SDK、PowerShell、curl 和支持 7z 的 tar。首次构建需要联网获取依赖，包括固定版本的 rf-gpui、rf-glass、libmpv 和 VapourSynth。构建脚本会校验下载的二进制归档。
 
 ```powershell
 .\tools\build.ps1
@@ -192,7 +192,7 @@ python tools/pack.py
 
 </details>
 
-[项目主页](https://github.com/Evelynn226/GlassPlayer) · [第三方组件与许可](THIRD-PARTY.md) · [rf-glass 许可](licenses/rf-glass-MIT.txt)
+[项目主页](https://github.com/Evelynn226/GlassPlayer) · [第三方组件与许可](THIRD-PARTY.md) · [rf-gpui 许可](licenses/rf-gpui-Apache.txt) · [rf-glass 许可](licenses/rf-glass-MIT.txt)
 
 <sub>展示图取自 GlassPlayer 0.3.0 实机界面，使用原创湖景示例片段和 SDR 输出。主图另加背景，信息卡为局部截图。实际玻璃效果随桌面和设置变化，截图仅用于展示界面。</sub>
 
