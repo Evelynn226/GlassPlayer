@@ -31,6 +31,8 @@
 我希望做出来的软件足够简洁、足够流畅、足够美观。
 少一些不必要的功能，多一些恰到好处的体验。
 
+🎉欢迎搭配最优雅的图片查看器使用 [GlassImage](https://github.com/Evelynn226/GlassImage)
+
 ## 开始使用
 
 1. 从 [Releases](https://github.com/Evelynn226/GlassPlayer/releases) 获取安装程序。
@@ -39,7 +41,6 @@
 
 支持 Windows 10 2004（内部版本 19041）及以上的 x64 系统，推荐 Windows 11。请确保已安装 [WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/) 和近期显卡驱动。普通播放无需 NVIDIA 显卡。
 > GlassPlayer仅在NVDIA显卡的平台做测试，其他平台有Bug请反馈到Issues<br>
-> 重要提示：对于视频掉帧卡顿，优先关闭NVIDIA VFG插帧或把目标帧率手动改成2x模式（高分辨率视频开启自适应插帧）。<br>3x及以上或自动刷新率模式对于低性能显卡可能渲染开销过大。<br>同时开启视频倍速播放会对应增加插帧性能消耗，在插帧模式下建议倍速不要太高！
 
 ## 播放列表
 
