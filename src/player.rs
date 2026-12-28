@@ -15,7 +15,7 @@ use tao::event_loop::EventLoopProxy;
 fn filter(p: &Value, dir: &Path) -> Result<String> {
     let mut chain = Vec::new();
     if p["vfg"] == true {
-        crate::vfg::validate(dir)?;
+        crate::vfg::prepare(dir)?;
         let n = |k: &str, default, min, max| p[k].as_i64().unwrap_or(default).clamp(min, max);
         let opts = format!(
             "{}_{}_{}_{}",
@@ -24,9 +24,12 @@ fn filter(p: &Value, dir: &Path) -> Result<String> {
             n("multiple", 2, -1, 8),
             n("displayHz", 60, 1, 1000)
         );
-        let requests = if n("multiple", 2, -1, 8) == 2 { 2 } else { 1 };
+        // mpv multiplies buffered-frames by concurrent-frames. Keep eight
+        // input frames while allowing more UHD output frames in flight.
+        let requests = if n("multiple", 2, -1, 8) == 2 { 8 } else { 4 };
+        let buffered = 8 / requests;
         chain.push(format!(
-            "vapoursynth=file=GlassVFG:buffered-frames=4:concurrent-frames={requests}:user-data={opts}"
+            "vapoursynth=file=GlassVFG:buffered-frames={buffered}:concurrent-frames={requests}:user-data={opts}"
         ));
     }
     Ok(chain.join(","))
@@ -54,8 +57,8 @@ fn video_filters(base: &str, vsr: bool, rtx: bool, w: u32, h: u32) -> String {
     format!("{base}{sep}d3d11vpp={}", args.join(":"))
 }
 
-fn video_size(m: &Mpv) -> (u32, u32) {
-    let mut fallback = (0, 0);
+fn video_format(m: &Mpv) -> (u32, u32, f64) {
+    let mut fallback = (0, 0, 0.);
     for i in 0..m
         .get("track-list/count")
         .parse::<usize>()
@@ -69,11 +72,12 @@ fn video_size(m: &Mpv) -> (u32, u32) {
         let size = (
             prop("demux-w").parse().unwrap_or_default(),
             prop("demux-h").parse().unwrap_or_default(),
+            prop("demux-fps").parse().unwrap_or_default(),
         );
         if prop("selected") == "yes" {
             return size;
         }
-        if fallback == (0, 0) {
+        if fallback.0 == 0 {
             fallback = size;
         }
     }
@@ -83,7 +87,7 @@ fn routine_hdr_notice(msg: &str) -> bool {
     msg.contains("Tagging image output as HDR")
         || msg.contains("the source is already HDR, not used")
 }
-fn native_hdr(gamma: &str) -> bool {
+pub(crate) fn native_hdr(gamma: &str) -> bool {
     matches!(gamma, "pq" | "hlg" | "st2084")
 }
 
@@ -297,6 +301,10 @@ pub fn run(
     let mut vsr = false;
     let mut rtx = false;
     let mut pending_hdr = None;
+    let mut adapt_uhd = false;
+    let mut uhd = false;
+    let mut source_fps = 0.;
+    let mut pacing = crate::vfg::Pacing::default();
     let mut resume = 0.;
     let mut backdrop = crate::backdrop::Backdrop::default();
     let mut active = false;
@@ -331,6 +339,7 @@ pub fn run(
                         continue;
                     }
                     "seek" | "jump" => {
+                        pacing.reset();
                         crate::vfg::seeking(true);
                         seek_start = Some(Instant::now());
                         ticket = v["ticket"].clone();
@@ -360,6 +369,8 @@ pub fn run(
                                 base_vf = chain;
                                 vsr = v["value"]["vsr"] == true;
                                 rtx = v["value"]["rtx"] == true;
+                                adapt_uhd =
+                                    !base_vf.is_empty() && v["value"]["adaptiveVfg"] != false;
                             }
                             Err(e) => {
                                 send(json!({"event":"error","op":"config","text":e.to_string()}));
@@ -376,7 +387,9 @@ pub fn run(
                         metadata = Some(Instant::now() + Duration::from_millis(240))
                     }
                     "play" | "stop" => {
+                        pacing.reset();
                         backdrop.reset();
+                        source_fps = 0.;
                         pending_hdr = None;
                         seek_start = None;
                         load_start = (v["op"] == "play").then(Instant::now);
@@ -385,6 +398,13 @@ pub fn run(
                         load_paused = v["paused"] == true;
                         active = false;
                         metadata = None
+                    }
+                    "speed" => {
+                        pacing.reset();
+                        if uhd && adapt_uhd {
+                            let speed = v["value"].as_f64().unwrap_or(1.);
+                            crate::vfg::set_budget(crate::vfg::uhd_limit(source_fps, speed));
+                        }
                     }
                     _ => (),
                 }
@@ -438,11 +458,25 @@ pub fn run(
                 25 => {
                     // on_preloaded runs after demux, before the first video filter graph.
                     let id = unsafe { (*(e.data as *const Hook)).id };
-                    let (w, h) = if vsr || rtx { video_size(&m) } else { (0, 0) };
+                    let (w, h, fps) = if vsr || rtx || !base_vf.is_empty() {
+                        video_format(&m)
+                    } else {
+                        (0, 0, 0.)
+                    };
+                    uhd = w.max(h) >= 3840 || w.min(h) >= 2160;
+                    source_fps = fps;
+                    if !base_vf.is_empty() {
+                        let speed = m.get("speed").parse().unwrap_or(1.);
+                        crate::vfg::set_budget(if uhd && adapt_uhd {
+                            crate::vfg::uhd_limit(fps, speed)
+                        } else {
+                            7000
+                        });
+                    }
                     // The transfer function only becomes reliable on the first
                     // decoded frame. Even an inactive D3D11 VPP incurs an extra
                     // upload/conversion after VFG. Avoid creating it for UHD HDR.
-                    let probe = rtx && (w.max(h) >= 3840 || w.min(h) >= 2160);
+                    let probe = rtx && uhd;
                     pending_hdr = probe.then_some((w, h));
                     let next = video_filters(&base_vf, vsr, rtx && !probe, w, h);
                     if testing {
@@ -539,13 +573,39 @@ pub fn run(
             ] {
                 s[key] = json!(m.get(key))
             }
+            if uhd && adapt_uhd && vfg >= 0 {
+                if source_fps == 0. {
+                    source_fps = m.get("container-fps").parse().unwrap_or(0.);
+                }
+                let speed = field(&s, "speed").parse().unwrap_or(1.);
+                let limit = crate::vfg::uhd_limit(source_fps, speed);
+                let extra = if vfg > 1 {
+                    let full = limit.min((vfg - 1) * 1000);
+                    if s["seeking"] == "no" && s["pause"] == "no" {
+                        let drops = field(&s, "frame-drop-count").parse().unwrap_or(0);
+                        let lag = m.get("avsync").parse().unwrap_or(0.);
+                        pacing.update(full, speed, drops, lag)
+                    } else {
+                        pacing.current(full)
+                    }
+                } else {
+                    limit
+                };
+                crate::vfg::set_budget(extra);
+                if vfg > 1 || extra == 0 {
+                    s["vfgRate"] = json!(1. + f64::from(extra) / 1000.);
+                    s["vfgActive"] = json!(extra > 0);
+                }
+            }
             if load_start.is_none()
                 && seek_start.is_none()
                 && s["seeking"] == "no"
                 && let Some(rgb) = backdrop.request(
                     &m,
                     field(&s, "time-pos"),
-                    s["pause"] == "no" && (vfg > 1 || (vfg == 0 && !base_vf.is_empty())),
+                    s["pause"] == "no",
+                    vfg > 1 || (vfg == 0 && !base_vf.is_empty()),
+                    field(&s, "speed"),
                 )
             {
                 let _ = proxy.send_event(Msg::Backdrop(rgb));

@@ -49,6 +49,9 @@ struct Runtime {
     BIND(cu,cudaDeviceGetAttribute,int*,int,int);
     BIND(cu,cudaMalloc,Ptr*,size_t);
     BIND(cu,cudaFree,Ptr);
+    BIND(cu,cudaMallocHost,Ptr*,size_t);
+    BIND(cu,cudaFreeHost,Ptr);
+    BIND(cu,cudaMemcpyAsync,Ptr,const void*,size_t,int,Ptr);
     BIND(cu,cudaStreamCreate,Ptr*);
     BIND(cu,cudaStreamDestroy,Ptr);
     BIND(cu,cudaStreamSynchronize,Ptr);
@@ -125,6 +128,10 @@ struct Effect{
     Ptr cuda=nullptr,mod=nullptr,kernel=nullptr,fx=nullptr;
     Params p{};
     Ptr rgb[3]={};
+    Ptr staging[2]={};
+    int boundMultiplier=0;
+    std::mutex slots[2];
+    size_t bytes=0;
     // NvCVImage_Init attaches to caller-owned CUDA memory. The SDK fills
     // opaque descriptors whose addresses remain stable until effect teardown.
     alignas(16) unsigned char descriptors[3][256]={};
@@ -150,7 +157,16 @@ struct Effect{
         CHECK(r.NvVFX_CreateEffect("VideoFrameGeneration",&fx));
         CHECK(r.NvVFX_SetCudaStream(fx,"CudaStream",cuda));
         size_t pixels=size_t(p.w)*p.h;
-        CHECK(r.cudaMalloc(&p.plane,(pixels+2*(pixels>>(p.sx+p.sy)))*(1+p.ten)));
+        bytes=(pixels+2*(pixels>>(p.sx+p.sy)))*(1+p.ten);
+        CHECK(r.cudaMalloc(&p.plane,bytes));
+        // Two bounded, page-locked buffers let the next pair stage its input
+        // while CUDA works on the current pair. Fall back to per-plane copies.
+        if(std::max(p.w,p.h)>=3840 && bytes<=32*1024*1024){
+            for(auto& buffer:staging){
+                Ptr ptr=nullptr;
+                if(!r.cudaMallocHost(&ptr,bytes))buffer=ptr;
+            }
+        }
         const char* names[]={"SrcImage0","SrcImage1","DstImage0"};
         for(int i=0;i<3;++i){
             CHECK(r.cudaMalloc(&rgb[i],pixels*4));
@@ -162,6 +178,7 @@ struct Effect{
         CHECK(r.NvVFX_SetU32(fx,"InputHeight",p.h));
         CHECK(r.NvVFX_SetU32(fx,"Mode",1));
         CHECK(r.NvVFX_SetU32(fx,"FrameMultiplier",multiplier));
+        boundMultiplier=multiplier;
         CHECK(r.NvVFX_Load(fx));
     }
     ~Effect(){
@@ -170,6 +187,7 @@ struct Effect{
         r.cudaStreamSynchronize(cuda);
         if(fx)r.destroy(fx);
         for(auto ptr:rgb)if(ptr)r.cudaFree(ptr);
+        for(auto ptr:staging)if(ptr)r.cudaFreeHost(ptr);
         if(p.plane)r.cudaFree(p.plane);
         if(mod)r.cuModuleUnload(mod);
         r.cudaStreamDestroy(cuda);
@@ -185,13 +203,25 @@ struct Effect{
             dev+=width*height;
         }
     }
+    void stage(const VSFrame* input,VSFrame* output,Ptr pinned){
+        auto host=static_cast<unsigned char*>(pinned);
+        for(int i=0;i<3;i++){
+            size_t width=(p.w>>(i?p.sx:0))*(1+p.ten), height=p.h>>(i?p.sy:0);
+            size_t stride=vs->getStride(input?input:output,i);
+            auto src=input?vs->getReadPtr(input,i):host;
+            auto dst=input?host:vs->getWritePtr(output,i);
+            if(stride==width)memcpy(dst,src,width*height);
+            else for(size_t y=0;y<height;y++)memcpy(dst+y*(input?width:stride),src+y*(input?stride:width),width);
+            host+=width*height;
+        }
+    }
     void launch(int i){
         p.rgb=rgb[i];
         int inverse=i==2;
         Ptr args[]={&p,&inverse};
         CHECK(r.cuLaunchKernel(kernel,(p.w+15)/16,(p.h+15)/16,1,16,16,1,0,cuda,args,nullptr));
     }
-    void interpolate(const VSFrame *a,const VSFrame *b,VSFrame *out,int step,bool reuse){
+    void interpolate(const VSFrame *a,const VSFrame *b,VSFrame *out,int step,int count,int distance,Ptr pinned){
         CHECK(r.cudaSetDevice(0));
         auto props=vs->getFramePropertiesRO(a);
         int err=0;
@@ -200,17 +230,24 @@ struct Effect{
         p.kr=0.2126f;p.kb=0.0722f;
         if(cs==9){p.kr=.2627f;p.kb=.0593f;}
         if(cs==5||cs==6){p.kr=.299f;p.kb=.114f;}
-        // Higher multipliers use one in-flight request to keep steps in order.
-        if(step==1){
-            // B from the previous adjacent pair is A for this pair. Keep it
-            // on the GPU. The two effect bindings stay at fixed addresses.
-            if(reuse)CHECK(r.cudaMemcpy2DAsync(rgb[0],p.w*4,rgb[1],p.w*4,p.w*4,p.h,3,cuda));
+        // Only the CUDA work is serialized. Never assume that asynchronous
+        // requests reached the effect in presentation order.
+        if(distance!=0){
+            if(distance==1)CHECK(r.cudaMemcpy2DAsync(rgb[0],p.w*4,rgb[1],p.w*4,p.w*4,p.h,3,cuda));
             else {transfer(a,nullptr);launch(0);}
-            transfer(b,nullptr);launch(1);
+            if(pinned)CHECK(r.cudaMemcpyAsync(p.plane,pinned,bytes,1,cuda));
+            else transfer(b,nullptr);
+            launch(1);
+        }
+        if(count!=boundMultiplier){
+            CHECK(r.NvVFX_SetU32(fx,"FrameMultiplier",count));
+            boundMultiplier=count;
         }
         CHECK(r.NvVFX_SetU32(fx,"FrameIndex",step));
-        CHECK(r.NvVFX_Run(fx,0));
-        launch(2);transfer(nullptr,out);
+        CHECK(r.NvVFX_Run(fx,1));
+        launch(2);
+        if(pinned)CHECK(r.cudaMemcpyAsync(pinned,p.plane,bytes,2,cuda));
+        else transfer(nullptr,out);
         CHECK(r.cudaStreamSynchronize(cuda));
     }
 };
@@ -234,6 +271,13 @@ static std::atomic<int> active{0};
 static std::atomic<bool> seeking{false};
 VS_EXTERNAL_API(void) glassVfgSeeking(int flag) noexcept {seeking.store(flag!=0);}
 VS_EXTERNAL_API(int) glassVfgActive() noexcept {return active.load();}
+// Extra frames per 1000 source intervals. A change applies only to new
+// pairs, never to frames already promised to the host.
+static std::atomic<int> budget{7000};
+VS_EXTERNAL_API(void) glassVfgBudget(int extra) noexcept {
+    budget.store(std::clamp(extra,0,7000));
+}
+struct Plan { int index,step,count; };
 struct VSScript {
     VSCore *core=nullptr;
     VSNode *src=nullptr,*out=nullptr;
@@ -241,9 +285,32 @@ struct VSScript {
     std::unique_ptr<Effect> effect;
     std::string error;
     bool reported=false;
-    bool failed=false;
-    int preroll=0;
-    bool started=false;
+    std::atomic<bool> failed{false};
+    std::mutex gpu;
+    std::mutex lock;
+    // mpv asks for a contiguous window of at most eight frames, but the
+    // callbacks within it can run out of order. Plan in presentation order.
+    std::array<Plan,32> plans{};
+    int next=0, source=0, fraction=0;
+    bool plan(int n,Plan& result){
+        std::lock_guard guard(lock);
+        if(n<0 || n<next-int(plans.size()) || n>=next+8)return false;
+        while(next<=n){
+            int count=1;
+            if(!seeking.load()){
+                fraction+=std::min(budget.load(),(multiplier-1)*1000);
+                count+=fraction/1000;
+                fraction%=1000;
+            }
+            for(int step=0;step<count;++step){
+                plans[next%plans.size()]={source,step,count};
+                ++next;
+            }
+            ++source;
+        }
+        result=plans[n%plans.size()];
+        return true;
+    }
     int lastPair=-2;
     int multiplier=2;
     // user-data carries numeric settings only. Nonpositive targets mean
@@ -274,43 +341,54 @@ struct Frame {
 };
 static const VSFrame* VS_CC getFrame(int n,int reason,void* data,void**,VSFrameContext* ctx,VSCore* core,const VSAPI*) {
     auto *s=static_cast<VSScript*>(data);
-    // Before playback restarts, return the contiguous prefix at the source
-    // rate. Requests can arrive out of order, so freeze the boundary once
-    // interpolation starts. fmUnordered serializes access to this state.
-    if(reason==arInitial && !s->started){
-        if(seeking.load())s->preroll=std::max(s->preroll,n+1);
-        else s->started=true;
-    }
-    if(n<s->preroll){
-        if(reason==arInitial)vs->requestFrameFilter(n,s->src,ctx);
-        if(reason==arAllFramesReady)return vs->getFrameFilter(n,s->src,ctx);
+    if(reason!=arInitial && reason!=arAllFramesReady)return nullptr;
+    Plan plan{};
+    if(!s->plan(n,plan)){
+        vs->setFilterError("VFG request outside the playback queue",ctx);
         return nullptr;
     }
-    int index=s->preroll+(n-s->preroll)/s->multiplier,step=(n-s->preroll)%s->multiplier;
+    auto [index,step,count]=plan;
     if(reason==arInitial){
         vs->requestFrameFilter(index,s->src,ctx);
         if(step)vs->requestFrameFilter(index+1,s->src,ctx);
         return nullptr;
     }
-    if(reason!=arAllFramesReady)return nullptr;
     Frame a{vs->getFrameFilter(index,s->src,ctx)},b{step?vs->getFrameFilter(index+1,s->src,ctx):nullptr};
     if(!a.ptr || (step && !b.ptr))return nullptr;
     auto& vi=s->info;
+    if(count==1){
+        sample(a.ptr,vi);
+        return vs->addFrameRef(a.ptr);
+    }
     VSFrame *out=b.ptr ? vs->newVideoFrame(&vi.format,vi.width,vi.height,a.ptr,core):vs->copyFrame(a.ptr,core);
     try{
         if(!out)throw std::runtime_error("No memory for VFG frame");
         if(b.ptr){
-            s->effect->interpolate(a.ptr,b.ptr,out,step,index==s->lastPair+1);
+            auto& effect=*s->effect;
+            std::unique_lock slot(effect.slots[index%2]);
+            auto buf=effect.staging[index%2];
+            if(buf)effect.stage(b.ptr,nullptr,buf);
+            std::unique_lock gpu(s->gpu);
+            if(s->failed)throw std::runtime_error("VFG stopped");
+            try {
+                effect.interpolate(a.ptr,b.ptr,out,step,count,index-s->lastPair,buf);
+            }catch(...){
+                s->failed=true;
+                effect.r.cudaStreamSynchronize(effect.cuda);
+                throw;
+            }
             s->lastPair=index;
             if(!s->reported){
                 report(vi.format.bitsPerSample==10?"NvVFX_Run OK RGB10A2":"NvVFX_Run OK RGBA8");
                 s->reported=true;active.store(s->multiplier);
             }
+            gpu.unlock();
+            if(buf)effect.stage(nullptr,out,buf);
         }else sample(a.ptr,vi);
         auto props=vs->getFramePropertiesRW(out);
         int err=0;
         auto den=vs->mapGetInt(props,"_DurationDen",0,&err);
-        if(!err&&den>0)vs->mapSetInt(props,"_DurationDen",den*s->multiplier,maReplace);
+        if(!err&&den>0)vs->mapSetInt(props,"_DurationDen",den*count,maReplace);
         return out;
     }catch(const std::exception& e){
         s->failed=true;
@@ -327,7 +405,7 @@ static VSSCRIPTAPI make_api() {
         if(!s)return nullptr;
         s->core=core?core:vs->createCore(ccfDisableAutoLoading);
         if(!s->core){delete s;return nullptr;}
-        vs->setThreadCount(3,s->core);
+        vs->setThreadCount(5,s->core);
         return s;
     };
     api.getCore=[](VSScript* s)noexcept{return s->core;};
@@ -359,7 +437,7 @@ static VSSCRIPTAPI make_api() {
                 report("VFG initialized");
             }
             VSFilterDependency dep{s->src,rpGeneral};
-            s->out=vs->createVideoFilter2("GlassVFG",&s->info,getFrame,nullptr,fmUnordered,&dep,1,s,s->core);
+            s->out=vs->createVideoFilter2("GlassVFG",&s->info,getFrame,nullptr,fmParallel,&dep,1,s,s->core);
             if(!s->out)throw std::runtime_error("Cannot initialize frame graph");
             return 0;
         }catch(const std::exception& e){s->error=e.what();report(e.what());return 1;}

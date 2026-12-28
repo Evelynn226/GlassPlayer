@@ -235,6 +235,29 @@ pub fn uninstall(dir: &Path) {
     let _ = fs::remove_dir(&root);
     let _ = fs::remove_dir(root.parent().unwrap());
 }
+// Load just the local bridge before mpv starts scheduling its first batch.
+// CUDA and the model remain lazy. Keep one reference for the process lifetime.
+pub fn prepare(dir: &Path) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::LibraryLoader::*;
+    validate(dir)?;
+    if export(c"glassVfgBudget").is_none() {
+        let path = dir.join("GlassVFG.dll");
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let module = unsafe {
+            LoadLibraryExW(
+                wide.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        };
+        ensure!(
+            !module.is_null() && export(c"glassVfgBudget").is_some(),
+            "插帧接口版本不匹配，请修复安装"
+        );
+    }
+    Ok(())
+}
 // The mpv bridge remains loaded for the life of the process. Looking up an
 // existing module lets the UI report an actual generated frame, not a preference.
 fn export(name: &std::ffi::CStr) -> windows_sys::Win32::Foundation::FARPROC {
@@ -281,9 +304,118 @@ pub fn status() -> i32 {
         0
     }
 }
+
+// Control the number of intermediate frames, never the speed or timing of
+// original frames. One unit is 1/1000 of an extra frame per source interval.
+#[derive(Default)]
+pub struct Pacing {
+    speed: f64,
+    limit: i32,
+    previous: u64,
+    extra: i32,
+    pressure: u8,
+    cooldown: u8,
+    stable: u16,
+}
+// 4K can exhaust memory bandwidth long before the display's refresh limit.
+// Reserve time for rendering, and choose a repeatable pattern of <= 8 pairs.
+pub fn uhd_limit(fps: f64, speed: f64) -> i32 {
+    if speed <= 1. || fps <= 0. || !fps.is_finite() {
+        return 7000;
+    }
+    (((75. / (fps * speed) - 1.) * 8. + 0.001).floor() as i32).clamp(0, 56) * 125
+}
+impl Pacing {
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn current(&self, full: i32) -> i32 {
+        if self.speed == 0. {
+            full
+        } else {
+            self.extra.min(full)
+        }
+    }
+
+    pub fn update(&mut self, full: i32, speed: f64, drops: u64, lag: f64) -> i32 {
+        if self.speed != speed || self.limit != full || self.previous > drops {
+            *self = Self {
+                speed,
+                limit: full,
+                previous: drops,
+                extra: full,
+                ..Self::default()
+            };
+        }
+        let lost = drops - self.previous;
+        self.previous = drops;
+        if speed <= 1.0 {
+            return full;
+        }
+        // Each sample spans about 120 ms. Ignore isolated late frames and
+        // allow the already queued frames to drain after each adjustment.
+        if self.cooldown > 0 {
+            self.cooldown -= 1;
+        } else if lost >= 2 || lag > 0.040 {
+            self.stable = 0;
+            self.pressure += 1;
+            if self.pressure >= 2 || lag > 0.12 {
+                self.extra = match self.extra {
+                    1001.. => 1000,
+                    751.. => 500,
+                    376.. => 250,
+                    _ => 0,
+                };
+                self.pressure = 0;
+                self.cooldown = 5;
+            }
+        } else {
+            self.pressure = 0;
+            if self.extra < full {
+                self.stable += 1;
+                if self.stable >= 96 {
+                    self.extra = (self.extra + 125).min(full);
+                    self.stable = 0;
+                }
+            }
+        }
+        self.extra
+    }
+}
+pub fn set_budget(extra: i32) {
+    if let Some(f) = export(c"glassVfgBudget") {
+        let set: unsafe extern "C" fn(i32) = unsafe { std::mem::transmute(f) };
+        unsafe { set(extra) }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn uhd_budget_keeps_source_cadence_and_respects_speed() {
+        assert_eq!(uhd_limit(24., 1.), 7000);
+        assert_eq!(uhd_limit(0., 1.5), 7000);
+        assert_eq!(uhd_limit(23.976, 1.5), 1000);
+        assert_eq!(uhd_limit(25., 1.5), 1000);
+        assert_eq!(uhd_limit(23.976, 2.), 500);
+        assert_eq!(uhd_limit(60., 2.), 0);
+    }
+    #[test]
+    fn vfg_preserves_full_rate_until_sustained_pressure() {
+        let mut p = Pacing::default();
+        assert_eq!(p.update(1000, 1.5, 0, 0.), 1000);
+        assert_eq!(p.update(1000, 1.5, 3, 0.), 1000);
+        assert_eq!(p.update(1000, 1.5, 3, 0.), 1000);
+        assert_eq!(p.update(1000, 1.5, 7, 0.), 1000);
+        assert_eq!(p.update(1000, 1.5, 10, 0.), 500);
+        for _ in 0..101 {
+            p.update(1000, 1.5, 10, 0.);
+        }
+        assert_eq!(p.extra, 625);
+        assert_eq!(p.update(1000, 1., 12, 0.2), 1000);
+        assert_eq!(p.update(1000, 1.5, 12, 0.), 1000);
+    }
     #[test]
     fn reject_corrupt_or_short_components() {
         let p = Part {

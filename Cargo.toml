@@ -1,28 +1,33 @@
 [package]
-name = "GlassPlayer"
-version = "0.4.0"
-edition = "2024"
-description = "GlassPlayer · Windows 本地视频播放器"
+name="GlassPlayer"
+version="1.0.0"
+edition="2024"
+
+[[bin]]
+name="GlassPlayer"
+path="src/main.rs"
 
 [dependencies]
+windows={version="0.62.2",features=["Win32_System_Com","Win32_UI_Shell_Common","Win32_Foundation"]}
+semver='1'
+winreg='0.56'
+serde={version='1',features=['derive']}
+gpui = {version="=0.3.0",default-features=false}
+gpui_platform = {version="=0.3.0",default-features=false}
+raw-window-handle="0.6"
+async-channel="2"
 base64 = "0.23"
-semver = "1"
-webview2-com = "0.39"
-windows-core = "0.62"
 miniz_oxide='0.8'
 sha2='0.10'
 anyhow = "1"
 rf-glass = { git = "https://github.com/gelenmedya/rustyfiles", rev = "63fc05072b71a05a74ba8441cfd3857201500262" }
 rfd = "0.18"
 serde_json = "1"
-tao = "0.38"
 tempfile = "3"
-winreg = "0.56"
-wry = { version = "0.58", default-features = false }
 windows-sys = {version="0.61", features=["Win32_System_LibraryLoader","Win32_UI_HiDpi","Win32_UI_Input_KeyboardAndMouse","Win32_System_Threading","Win32_Storage_FileSystem","Win32_UI_Shell","Win32_Graphics_Dwm","Win32_Graphics_Gdi","Win32_UI_WindowsAndMessaging","Win32_System_DataExchange","Win32_System_Memory"]}
 
 [build-dependencies]
-cc = '1'
+cc="1"
 winresource = "0.1"
 
 [profile.release]
@@ -31,5 +36,28 @@ strip = true
 [profile.dev]
 debug = 0
 
+
+
+[patch.crates-io]
+gpui_derive_refineable = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
+gpui = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
+gpui-macros = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
+gpui_platform = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
+gpui_platform_apple = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
+gpui_platform_ios = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
+gpui_platform_linux = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
+gpui_platform_macos = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
+gpui_platform_web = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
+gpui_platform_windows = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
+gpui_renderer_d3d11 = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
+gpui_renderer_metal = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
+gpui_renderer_wgpu = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
+gpui_scheduler = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
+gpui_shared_string = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
+gpui_util = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
+gpui_http_client = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
+gpui_refineable = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
+gpui_sum_tree = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
+accesskit_windows = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
 
 

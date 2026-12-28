@@ -1,7 +1,7 @@
-param([string]$Iscc)
+param([string]$Iscc,[string]$TargetDir='target')
 $ErrorActionPreference='Stop'
 Set-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
-$null=New-Item -ItemType Directory -Force runtime,target/installer,dist
+$null=New-Item -ItemType Directory -Force runtime,target/installer-1.0.0,dist
 $hash='9F7CB0C52E4E1297AA5AB2E33FE59273B81646A8D93B9361042D8D4C875D3AF5'
 if(!(Test-Path runtime/mpv.7z)){
     curl.exe -fsSL --retry 3 https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-dev-x86_64-20261210-git-afd386480c.7z -o runtime/mpv.7z
@@ -10,8 +10,12 @@ if(!(Test-Path runtime/mpv.7z)){
 if((Get-FileHash runtime/mpv.7z).Hash -ne $hash){throw 'Invalid libmpv archive'}
 tar.exe -xf runtime/mpv.7z -C runtime libmpv-2.dll
 if($LASTEXITCODE -or (Get-FileHash runtime/libmpv-2.dll).Hash -ne '0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A'){throw 'libmpv extraction failed'}
-cargo build --release --locked
+cargo build --release --locked --target-dir $TargetDir
 if($LASTEXITCODE){throw 'Player build failed'}
+if((Resolve-Path $TargetDir).Path -ne (Resolve-Path 'target').Path){
+  $null=New-Item -ItemType Directory -Force target/release
+  Copy-Item -LiteralPath "$TargetDir/release/GlassPlayer.exe","$TargetDir/release/GlassVFG.dll" -Destination target/release
+}
 cargo build --release --manifest-path thumb/Cargo.toml --locked
 if($LASTEXITCODE){throw 'Thumbnail build failed'}
 $archive='runtime/vapoursynth82.whl'
@@ -24,12 +28,19 @@ tar.exe -xf $archive -C runtime vapoursynth/libvapoursynth.dll vapoursynth/libva
 if($LASTEXITCODE){throw 'VapourSynth extraction failed'}
 Copy-Item runtime/libmpv-2.dll,thumb/target/release/GlassThumb.dll,runtime/vapoursynth/libvapoursynth.dll,runtime/vapoursynth/libvapoursynthfilters.dll -Destination target/release
 $files=@('GlassPlayer.exe','GlassThumb.dll','GlassVFG.dll','libmpv-2.dll','libvapoursynth.dll','libvapoursynthfilters.dll')
-foreach($name in $files){Copy-Item -LiteralPath "target/release/$name" -Destination target/installer}
-Copy-Item README.md,README.en.md,THIRD-PARTY.md -Destination target/installer
-$null=New-Item -Type Directory -Force target/installer/assets,target/installer/licenses,target/installer/docs/images
-Copy-Item assets/GlassPlayer.jpg,assets/app.png -Destination target/installer/assets
-Copy-Item docs/images/*.webp -Destination target/installer/docs/images
-Copy-Item licenses/* -Destination target/installer/licenses
+foreach($name in $files){Copy-Item -LiteralPath "target/release/$name" -Destination target/installer-1.0.0}
+Copy-Item -LiteralPath 'THIRD-PARTY.md' -Destination target/installer-1.0.0
+foreach($doc in 'README.md','README.en.md'){
+    if(Test-Path -LiteralPath $doc -PathType Leaf){
+        Copy-Item -LiteralPath $doc -Destination target/installer-1.0.0
+    }
+}
+$null=New-Item -Type Directory -Force target/installer-1.0.0/assets,target/installer-1.0.0/licenses,target/installer-1.0.0/docs/images
+Copy-Item assets/GlassPlayer.jpg,assets/app.png -Destination target/installer-1.0.0/assets
+Copy-Item docs/images/*.webp -Destination target/installer-1.0.0/docs/images
+foreach($license in 'mpv-Copyright.txt','mpv-GPL.txt','NVIDIA-VFG.txt','rf-glass-MIT.txt','rf-gpui-Apache.txt','VapourSynth-LGPL.txt'){
+    Copy-Item -LiteralPath "licenses/$license" -Destination target/installer-1.0.0/licenses
+}
 if($Iscc){
   & $Iscc installer/GlassPlayer.iss
   if($LASTEXITCODE){throw 'Setup build failed'}

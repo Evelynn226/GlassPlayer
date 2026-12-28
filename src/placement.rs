@@ -1,136 +1,166 @@
-use serde_json::{Value, json};
-use tao::{
-    dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
-    monitor::MonitorHandle,
-    platform::windows::MonitorHandleExtWindows,
-    window::{Window, WindowBuilder},
-};
-use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO};
-
-// Limit the restored size as a pair to preserve its aspect ratio after a change
-// in display resolution or DPI. Minimum usable dimensions take precedence.
-fn fit(w: f64, h: f64, aw: f64, ah: f64) -> (f64, f64) {
-    let scale = (aw / w).min(ah / h).min(1.);
-    (
-        (w * scale).clamp(680_f64.min(aw), aw),
-        (h * scale).clamp(450_f64.min(ah), ah),
-    )
-}
-
-pub fn restore(
-    builder: WindowBuilder,
-    display: Option<MonitorHandle>,
-    saved: &Value,
-) -> WindowBuilder {
-    let Some(m) = display else {
-        return builder.with_inner_size(LogicalSize::new(1120., 756.));
-    };
-    let mut origin = m.position();
-    let mut area = m.size();
-    let mut info = MONITORINFO {
-        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    // The work area excludes taskbars, including ones docked at the top or left.
-    if unsafe { GetMonitorInfoW(m.hmonitor() as _, &mut info) } != 0 {
-        let r = info.rcWork;
-        origin = PhysicalPosition::new(r.left, r.top);
-        area = PhysicalSize::new((r.right - r.left) as u32, (r.bottom - r.top) as u32);
-    }
-    let dpi = m.scale_factor();
-    let avail = area.to_logical::<f64>(dpi);
-    let (w, h) = fit(
-        saved["width"].as_f64().unwrap_or(1120.).max(1.),
-        saved["height"].as_f64().unwrap_or(756.).max(1.),
-        avail.width,
-        avail.height,
-    );
-    let size = LogicalSize::new(w, h).to_physical::<u32>(dpi);
-    let offset = |key: &str, space: u32| {
-        let delta = if m.name().as_deref() == saved["monitor"].as_str() {
-            saved[key].as_f64()
-        } else {
-            None
-        };
-        delta
-            .map(|v| (v * dpi).round() as i32)
-            .unwrap_or((space / 2) as i32)
-            .clamp(0, space as i32)
-    };
-    let x = origin.x + offset("left", area.width.saturating_sub(size.width));
-    let y = origin.y + offset("top", area.height.saturating_sub(size.height));
-    builder
-        .with_min_inner_size(LogicalSize::new(
-            680_f64.min(avail.width),
-            450_f64.min(avail.height),
-        ))
-        .with_position(PhysicalPosition::new(x, y))
-        .with_inner_size(size)
-}
-pub fn video_rect([x, y, w, h]: [i32; 4], client: PhysicalSize<u32>, scale: f64) -> [i32; 4] {
-    let extent = |length: i32, available: i32| {
-        if length.abs_diff(available) <= scale.ceil() as u32 {
-            available.max(1)
-        } else {
-            length.max(1)
-        }
-    };
-    [
-        x,
-        y,
-        extent(w, (client.width as i32).saturating_sub(x)),
-        extent(h, (client.height as i32).saturating_sub(y)),
-    ]
-}
-
-pub fn capture(win: &Window, saved: &mut Value) {
-    if win.is_minimized() {
-        return;
-    }
-    if win.is_maximized() {
-        saved["maximized"] = json!(true);
-        return;
-    }
-    let size = win.inner_size().to_logical::<f64>(win.scale_factor());
-    if size.width < 1. || size.height < 1. {
-        return;
-    }
-    *saved = json!({"width":size.width,"height":size.height,"maximized":false});
-    if let (Some(m), Ok(p)) = (win.current_monitor(), win.outer_position()) {
-        let mut info = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+use super::*;
+use windows_sys::Win32::{Foundation::POINT, Graphics::Gdi::*, UI::HiDpi::GetDpiForWindow};
+pub fn hz(hwnd: isize) -> u32 {
+    unsafe {
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        let mut mode = DEVMODEW {
+            dmSize: size_of::<DEVMODEW>() as u16,
             ..Default::default()
         };
-        if unsafe { GetMonitorInfoW(m.hmonitor() as _, &mut info) } != 0 {
-            saved["monitor"] = json!(m.name());
-            saved["left"] = json!(f64::from(p.x - info.rcWork.left) / m.scale_factor());
-            saved["top"] = json!(f64::from(p.y - info.rcWork.top) / m.scale_factor());
+        if GetMonitorInfoW(
+            MonitorFromWindow(hwnd as _, MONITOR_DEFAULTTONEAREST),
+            &mut info.monitorInfo,
+        ) != 0
+            && EnumDisplaySettingsW(info.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut mode) != 0
+            && mode.dmDisplayFrequency > 1
+        {
+            mode.dmDisplayFrequency
+        } else {
+            60
         }
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn video_edges_at_fractional_dpi() {
-        let size = PhysicalSize::new(3840, 2160);
-        assert_eq!(
-            video_rect([0, 0, 3842, 2159], size, 1.75),
-            [0, 0, 3840, 2160]
-        );
-        assert_eq!(
-            video_rect([0, 84, 3839, 1922], size, 1.75),
-            [0, 84, 3840, 1922]
-        );
-        assert_eq!(
-            video_rect([0, 84, 3105, 1922], size, 1.75),
-            [0, 84, 3105, 1922]
+// 0.4.x stored offsets in logical pixels relative to the monitor work area.
+fn old_monitor(v: &Value) -> Option<HMONITOR> {
+    struct Match<'a> {
+        name: &'a str,
+        found: Option<HMONITOR>,
+    }
+    unsafe extern "system" fn check(
+        h: HMONITOR,
+        _: HDC,
+        _: *mut windows_sys::Win32::Foundation::RECT,
+        data: isize,
+    ) -> i32 {
+        let target = unsafe { &mut *(data as *mut Match<'_>) };
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        if unsafe { GetMonitorInfoW(h, &mut info.monitorInfo) } != 0 {
+            let n = info
+                .szDevice
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(info.szDevice.len());
+            if String::from_utf16_lossy(&info.szDevice[..n]) == target.name {
+                target.found = Some(h);
+                return 0;
+            }
+        }
+        1
+    }
+    let mut target = Match {
+        name: v["monitor"].as_str()?,
+        found: None,
+    };
+    unsafe {
+        EnumDisplayMonitors(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            Some(check),
+            &mut target as *mut _ as isize,
         );
     }
-    #[test]
-    fn fits_without_stretching() {
-        assert_eq!(fit(1011., 654., 1440., 900.), (1011., 654.));
-        assert_eq!(fit(2000., 1500., 1200., 750.), (1000., 750.));
-        assert_eq!(fit(320., 200., 1600., 900.), (680., 450.));
+    target.found
+}
+pub fn restore(hwnd: isize, w: &mut Window, v: &Value, secondary: bool) {
+    unsafe {
+        let hw = hwnd as _;
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let delta = if secondary { 32 } else { 0 };
+        let x = v["x"].as_i64().unwrap_or(0) as i32 + delta;
+        let y = v["y"].as_i64().unwrap_or(0) as i32 + delta;
+        let old = old_monitor(v);
+        let monitor = if let Some(m) = old {
+            m
+        } else if v["x"].is_number() {
+            MonitorFromPoint(
+                POINT {
+                    x: x + 32,
+                    y: y + 32,
+                },
+                MONITOR_DEFAULTTONEAREST,
+            )
+        } else {
+            MonitorFromWindow(hw, MONITOR_DEFAULTTONEAREST)
+        };
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return;
+        }
+        let r = info.rcWork;
+        let (x, y) = if old.is_some() {
+            (r.left, r.top)
+        } else {
+            (x, y)
+        };
+        if old.is_some() || v["x"].is_number() {
+            SetWindowPos(
+                hw,
+                std::ptr::null_mut(),
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        let dpi = GetDpiForWindow(hw) as f32 / 96.;
+        let aw = (r.right - r.left) as f32 / dpi;
+        let ah = (r.bottom - r.top) as f32 / dpi;
+        let width = (v["width"].as_f64().unwrap_or(1120.) as f32).clamp(680., aw.max(680.));
+        let height = (v["height"].as_f64().unwrap_or(756.) as f32).clamp(450., ah.max(450.));
+        w.resize(size(px(width), px(height)));
+        let mut rect = Default::default();
+        GetWindowRect(hw, &mut rect);
+        let right = (r.right - rect.right + rect.left).max(r.left);
+        let bottom = (r.bottom - rect.bottom + rect.top).max(r.top);
+        let (x, y) = if old.is_some() {
+            let px = |k| (num(v, k) * dpi as f64).round() as i32;
+            (
+                (r.left + px("left") + delta).clamp(r.left, right),
+                (r.top + px("top") + delta).clamp(r.top, bottom),
+            )
+        } else if v["x"].is_number() {
+            (x.clamp(r.left, right), y.clamp(r.top, bottom))
+        } else {
+            ((r.left + right) / 2, (r.top + bottom) / 2)
+        };
+        SetWindowPos(
+            hw,
+            std::ptr::null_mut(),
+            x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+        if v["maximized"] == true && !secondary {
+            w.zoom_window()
+        }
+    }
+}
+pub fn capture(hwnd: isize, v: &mut Value) {
+    unsafe {
+        let hw = hwnd as _;
+        if IsIconic(hw) != 0 {
+            return;
+        }
+        if IsZoomed(hw) != 0 {
+            v["maximized"] = json!(true);
+            return;
+        }
+        let mut r = Default::default();
+        let mut c = Default::default();
+        if GetWindowRect(hw, &mut r) != 0
+            && GetClientRect(hw, &mut c) != 0
+            && c.right > 0
+            && c.bottom > 0
+        {
+            let dpi = GetDpiForWindow(hw) as f32 / 96.;
+            *v = json!({"width":c.right as f32/dpi,"height":c.bottom as f32/dpi,"x":r.left,"y":r.top,"maximized":false});
+        }
     }
 }

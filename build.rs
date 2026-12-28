@@ -6,6 +6,8 @@ fn main() {
         .set_icon("assets/app.ico")
         .set("FileDescription", "GlassPlayer")
         .set("ProductName", "GlassPlayer")
+        .set("ProductVersion", env!("CARGO_PKG_VERSION"))
+        .set("FileVersion", env!("CARGO_PKG_VERSION"))
         .compile()
         .unwrap();
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
