@@ -31,8 +31,10 @@
 我希望做出来的软件足够简洁、足够流畅、足够美观。
 少一些不必要的功能，多一些恰到好处的体验。
 
-🎉欢迎搭配最优雅的图片查看器使用 [GlassImage](https://github.com/Evelynn226/GlassImage)
 > 喜欢Glass项目的朋友，恳请帮忙右上角点个Star，感谢🙏
+
+🎉欢迎搭配最优雅的图片查看器使用 [GlassImage](https://github.com/Evelynn226/GlassImage)
+
 
 ## 开始使用
 
