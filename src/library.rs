@@ -13,12 +13,12 @@ pub fn name(path: &str) -> &str {
 pub fn defaults() -> Value {
     json!({
      "dark":true,"glass":true,"frost":65,"tint":74,"cardTint":50,"panelSizes":{},
-     "startupPanel":"queue","fixedTop":false,"externalOpen":"new","speed":1,
+     "startupPanel":"queue","fixedTop":false,"borderless":false,"externalOpen":"new","speed":1,
      "saturation":56,"refraction":67,"font":"Segoe UI","size":14,"volume":70,
-     "hw":"auto","hdr":"auto","vsr":false,"rtx":false,"vfg":false,"adaptiveVfg":true,
-     "fpsLimit":-1,"resLimit":2160,"multiple":2,"autoUpdate":true,
+     "hw":"auto","hdr":"auto","vsr":false,"rtx":false,"vfg":false,"interpolator":crate::vfg::preferred(),"adaptiveVfg":true,
+     "fpsLimit":-1,"resLimit":2160,"multiple":2,"rifeQuality":1280,"mvtoolsQuality":1280,"autoUpdate":true,
      "up":"]","down":"[","normal":"Backspace","toggle":"V","fast":2,"presets":[],
-     "thumbnails":true,"seekMode":"auto","forward":5,"backward":5,"resume":true,"mode":0
+     "thumbnails":true,"seekMode":"auto","forward":5,"backward":5,"ctrlForward":30,"ctrlBackward":30,"resume":true,"mode":0
     })
 }
 #[derive(Default, Clone, Serialize, Deserialize)]

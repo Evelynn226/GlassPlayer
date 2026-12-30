@@ -15,6 +15,60 @@ pub struct Popup {
     pub selected: String,
     pub rect: Rect,
     pub offset: usize,
+    pub scroll_rows: f32,
+    pub lines_per_notch: f32,
+    pub cursor: Option<usize>,
+}
+impl Popup {
+    pub fn rows(&self) -> usize {
+        ((self.rect[3] - 12.) / 32.) as usize
+    }
+    pub fn scroll_by(&mut self, rows: f32) {
+        let end = self.choices.len().saturating_sub(self.rows());
+        self.scroll_rows = (self.scroll_rows + rows).clamp(0., end as f32);
+        self.offset = self.scroll_rows.round() as usize;
+        self.cursor = None;
+    }
+    pub fn navigate(&mut self, step: isize) {
+        let start = self.cursor.or_else(|| {
+            self.choices
+                .iter()
+                .position(|(id, _)| *id == self.selected)
+                .filter(|&i| i >= self.offset && i < self.offset + self.rows())
+        });
+        let i = start
+            .map_or(self.offset, |i| i.saturating_add_signed(step))
+            .min(self.choices.len() - 1);
+        self.offset = self.offset.clamp((i + 1).saturating_sub(self.rows()), i);
+        self.scroll_rows = self.offset as f32;
+        self.cursor = Some(i);
+    }
+}
+#[test]
+fn popup_keeps_fractional_wheel_motion_and_keyboard_selection() {
+    let mut p = Popup {
+        choices: (0..30).map(|i| (i.to_string(), String::new())).collect(),
+        selected: "12".into(),
+        rect: [0., 0., 265., 428.],
+        offset: 6,
+        scroll_rows: 6.,
+        lines_per_notch: 3.,
+        cursor: None,
+    };
+    for _ in 0..20 {
+        p.scroll_by(0.05);
+    }
+    assert_eq!(p.offset, 7);
+    p.navigate(1);
+    assert_eq!(p.cursor, Some(13));
+    p.navigate(13);
+    assert_eq!((p.cursor, p.offset), (Some(26), 14));
+    p.scroll_by(99.);
+    assert_eq!((p.cursor, p.offset), (None, 17));
+    p.scroll_by(-1.);
+    assert_eq!(p.offset, 16);
+    p.scroll_by(-99.);
+    assert_eq!(p.offset, 0);
 }
 #[derive(Default)]
 pub struct Ui {
@@ -25,6 +79,7 @@ pub struct Ui {
     pub h: f32,
     pub dpi: f32,
     pub full: bool,
+    pub borderless: bool,
     pub max: bool,
     pub top: bool,
     pub pin: bool,
@@ -59,7 +114,11 @@ pub struct Ui {
 }
 impl Ui {
     pub fn visible(&self) -> bool {
-        !self.full || self.wake.is_some() || !self.panel.is_empty()
+        (!self.full && !self.borderless)
+            || self.wake.is_some()
+            || !self.panel.is_empty()
+            || self.drag.is_some()
+            || self.popup.is_some()
     }
     pub fn hit(&self, pt: [f32; 2]) -> Hit {
         self.hits
@@ -76,7 +135,7 @@ fn image(w: u32, h: u32, b: Vec<u8>) -> Option<Pic> {
 }
 pub fn preview_image(v: &Value) -> Option<Pic> {
     let mut b = BASE64_STANDARD.decode(v["pixels"].as_str()?).ok()?;
-    for p in b.chunks_exact_mut(4) {
+    for p in b.as_chunks_mut::<4>().0 {
         p[3] = 255
     }
     image(num(v, "w") as u32, num(v, "h") as u32, b)
@@ -156,6 +215,7 @@ pub struct Paint<'a> {
     pub hover: u32,
     pub active: u32,
     pub fs: f32,
+    dpi: f32,
 }
 pub const MINT: u32 = 0x65e6ae;
 impl<'a> Paint<'a> {
@@ -176,6 +236,7 @@ impl<'a> Paint<'a> {
             rail: if dark { 0xffffff30 } else { 0x253e332e },
             hover: if dark { 0xffffff16 } else { 0x071e1713 },
             active: if dark { 0x38e8a421 } else { 0x00996722 },
+            dpi: s.dpi,
             fs: (num(&a.lib.prefs, "size") as f32).clamp(12., 20.),
         }
     }
@@ -271,12 +332,17 @@ impl<'a> Paint<'a> {
         if r[2] <= 0. {
             return;
         }
-        let mut d = div_at(self.local(r))
+        let snap = |v: f32| (v * self.dpi).round() / self.dpi;
+        let size = snap(size);
+        let mut rect = self.local(r);
+        rect[0] = snap(r[0]) - self.clip[0];
+        rect[1] = snap(r[1]) - self.clip[1];
+        let mut d = div_at(rect)
             .flex()
             .items_center()
             .overflow_hidden()
             .text_size(px(size))
-            .line_height(px(size + 5.))
+            .line_height(px(snap(size + 5.)))
             .text_color(rgb(c))
             .whitespace_nowrap();
         if align == 0 {
@@ -392,24 +458,33 @@ impl Player {
         s.h = w.viewport_size().height.into();
         s.dpi = w.scale_factor();
         s.max = w.is_maximized();
-        if s.full != w.is_fullscreen() {
+        let borderless =
+            !w.is_fullscreen() && p["borderless"] == true && !self.media.path.is_empty();
+        if s.full != w.is_fullscreen() || s.borderless != borderless {
+            s.borderless = borderless;
+            s.wake = borderless.then(Instant::now);
+            s.top = false;
             s.full = w.is_fullscreen();
             s.last_move = Some(Instant::now());
-            // Suppress the Windows 11 one-pixel border and corners only while fullscreen.
-            let corner: i32 = if s.full { 1 } else { 2 };
-            let border: u32 = if s.full { 0xfffffffe } else { 0xffffffff };
+            // Suppress the Windows 11 one-pixel border and corners in video-only modes.
+            let corner: i32 = if s.full || borderless { 1 } else { 2 };
+            let border: u32 = if s.full || borderless {
+                0xfffffffe
+            } else {
+                0xffffffff
+            };
             unsafe {
                 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
                 DwmSetWindowAttribute(self.hwnd as _, 33, (&corner as *const i32).cast(), 4);
                 DwmSetWindowAttribute(self.hwnd as _, 34, (&border as *const u32).cast(), 4);
             }
         }
-        let top = if p["fixedTop"] == true && !s.full {
+        let top = if p["fixedTop"] == true && !s.full && !borderless {
             48.
         } else {
             0.
         };
-        let bottom = if !s.full { 88. } else { 0. };
+        let bottom = if !s.full && !borderless { 88. } else { 0. };
         let inset = top;
         let height = (s.h - inset - if s.visible() { 88. } else { 0. } - 26.).max(1.);
         let width = (s.w - 26.).max(1.);
@@ -589,7 +664,11 @@ impl Player {
         let y = bar + 50.;
         b.bg(
             [0., bar, w, 88.],
-            if s.full { alpha(b.base, 233) } else { shade },
+            if s.full || s.borderless {
+                alpha(b.base, 233)
+            } else {
+                shade
+            },
             0.,
         );
         b.zone([0., bar, w, 88.], "block", "");
@@ -614,8 +693,26 @@ impl Player {
         b.slider(
             [57., y - 14., vw, 28.],
             "sl:volume",
-            num(p, "volume") as f32 / 100.,
+            num(p, "volume") as f32 / 200.,
         );
+        let volume = num(p, "volume");
+        let mid = 57. + vw / 2.;
+        if (volume - 100.).abs() > 12. {
+            b.bg([mid - 0.75, y - 4., 1.5, 8.], alpha(b.soft, 200), 0.75);
+        }
+        if s.hover == "sl:volume"
+            || s.drag.as_ref().is_some_and(|d| d.id == "sl:volume")
+            || volume > 100.
+        {
+            b.text(
+                [57. + vw * (volume as f32 / 200.) - 27., y - 32., 54., 18.],
+                format!("{volume:.0}%"),
+                12.,
+                if volume > 100. { b.accent } else { b.fg },
+                0,
+                true,
+            );
+        }
         let time = if w < 820. {
             clock(pos)
         } else {
@@ -702,7 +799,7 @@ impl Player {
     }
     fn top_bar(&self, b: &mut Paint) {
         let s = &self.ui;
-        let fixed = self.lib.prefs["fixedTop"] == true;
+        let fixed = self.lib.prefs["fixedTop"] == true && !s.borderless;
         if s.full || (!fixed && !s.top) {
             return;
         }
@@ -821,11 +918,11 @@ impl Player {
                 12.,
             );
             b.zone(p.rect, "block", "");
-            let count = ((h - 12.) / 32.) as usize;
+            let count = p.rows();
             for (j, (id, t)) in p.choices.iter().enumerate().skip(p.offset).take(count) {
                 let r = [x + 6., y + 6. + (j - p.offset) as f32 * 32., w - 12., 31.];
                 let on = *id == p.selected;
-                if b.hot == id || on {
+                if p.cursor.map_or(b.hot == id, |i| i == j) || on {
                     b.bg(r, if on { b.active } else { b.hover }, 7.)
                 }
                 b.text(
@@ -876,6 +973,16 @@ impl Player {
 impl Render for Player {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.layout(w, cx);
+        let name = field(&self.lib.prefs, "font");
+        if self.sys.face.is_none() || self.sys.font_name != name {
+            let face = look::resolve(name, cx);
+            let actual = cx
+                .text_system()
+                .get_font_for_id(cx.text_system().resolve_font(&face));
+            self.sys.font_name = name.to_owned();
+            self.log(json!({"event":"font","name":self.sys.font_name,"family":face.family.to_string(),"weight":face.weight.0,"resolved":actual.map(|f|f.family.to_string())}));
+            self.sys.face = Some(face);
+        }
         if self.ui.reveal && self.ui.panel == "queue" {
             let mut y = 0.;
             let height = (self.ui.side[3] - 144.).max(1.);
@@ -933,7 +1040,7 @@ impl Render for Player {
             .id("player")
             .size_full()
             .relative()
-            .font_family(field(&self.lib.prefs, "font").to_string())
+            .font(self.sys.face.clone().unwrap())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::down))

@@ -26,14 +26,24 @@ fn dims(v: &Value, w: &str, h: &str) -> String {
 impl Player {
     pub fn vfg_state(&self) -> String {
         let t = &self.media.tick;
-        if self.sys.download.is_some() {
+        let selected = field(&self.lib.prefs, "interpolator");
+        let rife = selected == "rife";
+        let mv = selected == "mvtools";
+        if !rife && !mv && self.sys.download.is_some() {
             return format!("正在下载 · {}%", self.sys.percent);
         }
-        if !self.sys.installed {
+        if !rife && !mv && !self.sys.installed {
             return "按需下载 · 179.1 MiB".into();
         }
         if self.lib.prefs["vfg"] != true {
-            return "已安装 · 支持 8 / 10 位 YUV".into();
+            return if mv {
+                "MVTools 29 · CPU"
+            } else if rife {
+                "RIFE 4.22 Lite · Vulkan"
+            } else {
+                "已安装 · 支持 8 / 10 位 YUV"
+            }
+            .into();
         }
         if !self.media.loaded {
             return "已开启 · 等待播放".into();
@@ -41,14 +51,31 @@ impl Player {
         let rate = num(t, "vfgRate");
         let status = num(t, "vfgStatus");
         if rate == 1. {
-            return "4K 倍速保护 · 原帧优先".into();
+            return if rife {
+                "RIFE 负载保护 · 原帧优先"
+            } else {
+                "4K 倍速保护 · 原帧优先"
+            }
+            .into();
         }
         if t["vfgActive"] == true {
-            return if rate > 0. && rate < status {
-                format!("VFG 自适应 {rate}×")
+            let engine = if mv {
+                "MVTools"
+            } else if rife {
+                "RIFE"
             } else {
-                format!("VFG {status}×")
+                "VFG"
             };
+            let mut msg = if rate > 0. && rate < status {
+                format!("{engine} 自适应 {rate}×")
+            } else {
+                format!("{engine} {status}×")
+            };
+            let drops = field(t, "frame-drop-count").parse::<u64>().unwrap_or(0);
+            if drops > 0 && (mv || rife) {
+                msg.push_str(&format!(" · 累计丢帧 {drops}"))
+            }
+            return msg;
         }
         match status as i32 {
             -1 => "已跳过 · 源帧率超限",

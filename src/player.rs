@@ -15,18 +15,29 @@ use tao::event_loop::EventLoopProxy;
 fn filter(p: &Value, dir: &Path) -> Result<String> {
     let mut chain = Vec::new();
     if p["vfg"] == true {
-        crate::vfg::prepare(dir)?;
+        let engine = field(p, "interpolator");
+        let id = match engine {
+            "mvtools" => 2,
+            "rife" => 1,
+            _ => 0,
+        };
+        crate::vfg::prepare(dir, engine)?;
+        let multiple = crate::vfg::factor(p);
         let n = |k: &str, default, min, max| p[k].as_i64().unwrap_or(default).clamp(min, max);
-        let opts = format!(
-            "{}_{}_{}_{}",
+        let mut opts = format!(
+            "{}_{}_{}_{}_{}",
             n("fpsLimit", -1, -1, 240),
             n("resLimit", 2160, 0, 4320),
-            n("multiple", 2, -1, 8),
-            n("displayHz", 60, 1, 1000)
+            multiple,
+            n("displayHz", 60, 1, 1000),
+            id
         );
+        if let Some(cap) = crate::vfg::engine_quality(p) {
+            opts.push_str(&format!("_{cap}"));
+        }
         // mpv multiplies buffered-frames by concurrent-frames. Keep eight
         // input frames while allowing more UHD output frames in flight.
-        let requests = if n("multiple", 2, -1, 8) == 2 { 8 } else { 4 };
+        let requests = if id != 0 || multiple == 2 { 8 } else { 4 };
         let buffered = 8 / requests;
         chain.push(format!(
             "vapoursynth=file=GlassVFG:buffered-frames={buffered}:concurrent-frames={requests}:user-data={opts}"
@@ -37,12 +48,21 @@ fn filter(p: &Value, dir: &Path) -> Result<String> {
 
 // The VPP ran after interpolation, so a 4K 2x clip used to produce 8K at 48 fps.
 // Limit the long and short sides independently, including portrait and scope video.
-fn video_filters(base: &str, vsr: bool, rtx: bool, w: u32, h: u32) -> String {
+fn video_filters(base: &str, vsr: bool, rtx: bool, w: u32, h: u32, fixed_rife: i64) -> String {
     let mut args = vec![];
     if vsr && w > 0 && h > 0 {
+        // At fixed 3x/4x the VPP processes every output frame. Leave room
+        // for HDR conversion, never downscale native 4K or disable HDR.
+        let (long, short) = if fixed_rife == 4 && rtx {
+            (2560., 1440.)
+        } else if fixed_rife >= 3 && rtx {
+            (2880., 1620.)
+        } else {
+            (3840., 2160.)
+        };
         let scale = 2f64
-            .min(3840. / w.max(h) as f64)
-            .min(2160. / w.min(h) as f64);
+            .min(long / w.max(h) as f64)
+            .min(short / w.min(h) as f64);
         if scale > 1.0 {
             args.push(format!("scale={scale}:scaling-mode=nvidia"));
         }
@@ -201,9 +221,10 @@ fn handle(m: &Mpv, v: &Value) -> Result<()> {
                 &format!("start={start:.3}"),
             ])
         }
+        "scrubPause" => m.set("pause", if v["value"] == true { "yes" } else { "no" }),
         "pause" => m.command(&["cycle", "pause"]),
         "stop" => m.command(&["stop"]),
-        "volume" => m.set("volume", &number(0., 100.)),
+        "volume" => m.set("volume", &number(0., 200.)),
         "mute" => m.command(&["cycle", "mute"]),
         "speed" => m.set("speed", &number(0.25, 4.)),
         "seek" => m.command(&[
@@ -281,6 +302,7 @@ pub fn run(
         ("gpu-context", "d3d11"),
         ("hwdec-codecs", "all"),
         ("audio-pitch-correction", "yes"),
+        ("volume-max", "200"),
         ("keep-open", "yes"),
         ("hr-seek-framedrop", "yes"),
         ("demuxer-seekable-cache", "yes"),
@@ -301,7 +323,19 @@ pub fn run(
     let mut vsr = false;
     let mut rtx = false;
     let mut pending_hdr = None;
+    let mut auto_rife = false;
+    let mut fixed_rife = 0;
+    let mut software_graph = false;
     let mut adapt_uhd = false;
+    let mut rife_long_side = 0;
+    let mut rife_cap = 1280;
+    let limit_for = |fps, speed, uhd, rife: bool, long_side| {
+        if rife {
+            crate::vfg::rife_limit(fps, speed, uhd, long_side)
+        } else {
+            crate::vfg::uhd_limit(fps, speed)
+        }
+    };
     let mut uhd = false;
     let mut source_fps = 0.;
     let mut pacing = crate::vfg::Pacing::default();
@@ -312,6 +346,7 @@ pub fn run(
     let mut due = Instant::now();
     let mut metadata = None;
     let mut seek_start = None;
+    let mut previewing = false;
     let mut vf = String::new();
     let mut trimmed = false;
     let mut ticket = Value::Null;
@@ -361,7 +396,15 @@ pub fn run(
                             v["value"] = json!(target);
                         }
                         let precise = v["mode"] != "fast" && target < duration - 0.4;
-                        preroll(&m, &vf, &mut trimmed, if precise { target } else { 0. })?;
+                        if v["preview"] == true {
+                            if !previewing && !vf.is_empty() && m.set("vf", "").is_ok() {
+                                previewing = true;
+                                trimmed = true;
+                            }
+                        } else {
+                            previewing = false;
+                            preroll(&m, &vf, &mut trimmed, if precise { target } else { 0. })?;
+                        }
                     }
                     "config" => {
                         match filter(&v["value"], &dir) {
@@ -369,8 +412,22 @@ pub fn run(
                                 base_vf = chain;
                                 vsr = v["value"]["vsr"] == true;
                                 rtx = v["value"]["rtx"] == true;
-                                adapt_uhd =
-                                    !base_vf.is_empty() && v["value"]["adaptiveVfg"] != false;
+                                let prefs = &v["value"];
+                                software_graph = !base_vf.is_empty()
+                                    && matches!(field(prefs, "interpolator"), "rife" | "mvtools");
+                                // Fixed RIFE factors must survive speed changes and UHD playback.
+                                fixed_rife = if software_graph && prefs["interpolator"] == "rife" {
+                                    crate::vfg::factor(prefs).max(0)
+                                } else {
+                                    0
+                                };
+                                auto_rife = software_graph
+                                    && prefs["interpolator"] == "rife"
+                                    && crate::vfg::factor(prefs) <= 0;
+                                rife_cap = crate::vfg::quality_cap(&prefs["rifeQuality"]) as u32;
+                                adapt_uhd = !base_vf.is_empty()
+                                    && !software_graph
+                                    && v["value"]["adaptiveVfg"] != false;
                             }
                             Err(e) => {
                                 send(json!({"event":"error","op":"config","text":e.to_string()}));
@@ -389,6 +446,7 @@ pub fn run(
                     "play" | "stop" => {
                         pacing.reset();
                         backdrop.reset();
+                        previewing = false;
                         source_fps = 0.;
                         pending_hdr = None;
                         seek_start = None;
@@ -401,9 +459,15 @@ pub fn run(
                     }
                     "speed" => {
                         pacing.reset();
-                        if uhd && adapt_uhd {
+                        if auto_rife || (uhd && adapt_uhd) {
                             let speed = v["value"].as_f64().unwrap_or(1.);
-                            crate::vfg::set_budget(crate::vfg::uhd_limit(source_fps, speed));
+                            crate::vfg::set_budget(limit_for(
+                                source_fps,
+                                speed,
+                                uhd,
+                                auto_rife,
+                                rife_long_side,
+                            ));
                         }
                     }
                     _ => (),
@@ -464,11 +528,12 @@ pub fn run(
                         (0, 0, 0.)
                     };
                     uhd = w.max(h) >= 3840 || w.min(h) >= 2160;
+                    rife_long_side = w.max(h).min(rife_cap);
                     source_fps = fps;
                     if !base_vf.is_empty() {
                         let speed = m.get("speed").parse().unwrap_or(1.);
-                        crate::vfg::set_budget(if uhd && adapt_uhd {
-                            crate::vfg::uhd_limit(fps, speed)
+                        crate::vfg::set_budget(if auto_rife || (uhd && adapt_uhd) {
+                            limit_for(fps, speed, uhd, auto_rife, rife_long_side)
                         } else {
                             7000
                         });
@@ -476,9 +541,11 @@ pub fn run(
                     // The transfer function only becomes reliable on the first
                     // decoded frame. Even an inactive D3D11 VPP incurs an extra
                     // upload/conversion after VFG. Avoid creating it for UHD HDR.
-                    let probe = rtx && uhd;
+                    // RIFE cannot reuse an initialized Vulkan graph after a vf change.
+                    // Let mpv's VPP skip native HDR itself instead of restarting playback.
+                    let probe = rtx && uhd && !software_graph;
                     pending_hdr = probe.then_some((w, h));
-                    let next = video_filters(&base_vf, vsr, rtx && !probe, w, h);
+                    let next = video_filters(&base_vf, vsr, rtx && !probe, w, h, fixed_rife);
                     if testing {
                         send(json!({"event":"filters","w":w,"h":h,"vf":next}));
                     }
@@ -526,13 +593,14 @@ pub fn run(
                 17 | 18 => {
                     if e.id == 17
                         && active
+                        && !previewing
                         && let Some((w, h)) = pending_hdr
                     {
                         let gamma = m.get("video-params/gamma");
                         if !gamma.is_empty() {
                             pending_hdr = None;
                             if !native_hdr(&gamma) {
-                                let next = video_filters(&base_vf, vsr, true, w, h);
+                                let next = video_filters(&base_vf, vsr, true, w, h, 0);
                                 let mut reset = true;
                                 let start = if trimmed { resume } else { 0. };
                                 match preroll(&m, &next, &mut reset, start) {
@@ -573,18 +641,23 @@ pub fn run(
             ] {
                 s[key] = json!(m.get(key))
             }
-            if uhd && adapt_uhd && vfg >= 0 {
+            if testing {
+                s["avsync"] = json!(m.get("avsync"));
+                s["decoderDrops"] = json!(m.get("decoder-frame-drop-count"));
+            }
+            if (auto_rife || (uhd && adapt_uhd)) && vfg >= 0 {
                 if source_fps == 0. {
                     source_fps = m.get("container-fps").parse().unwrap_or(0.);
                 }
                 let speed = field(&s, "speed").parse().unwrap_or(1.);
-                let limit = crate::vfg::uhd_limit(source_fps, speed);
+                let limit = limit_for(source_fps, speed, uhd, auto_rife, rife_long_side);
                 let extra = if vfg > 1 {
-                    let full = limit.min((vfg - 1) * 1000);
+                    let target = (vfg - 1) * 1000;
+                    let full = limit.min(target);
                     if s["seeking"] == "no" && s["pause"] == "no" {
                         let drops = field(&s, "frame-drop-count").parse().unwrap_or(0);
                         let lag = m.get("avsync").parse().unwrap_or(0.);
-                        pacing.update(full, speed, drops, lag)
+                        pacing.update(full, speed, drops, lag, auto_rife)
                     } else {
                         pacing.current(full)
                     }
@@ -623,18 +696,33 @@ mod tests {
     use super::*;
     #[test]
     fn separate_filters() {
-        assert_eq!(video_filters("", false, false, 1920, 1080), "");
+        assert_eq!(video_filters("", false, false, 1920, 1080, 0), "");
         assert_eq!(
-            video_filters("", false, true, 1920, 1080),
+            video_filters("", false, true, 1920, 1080, 0),
             "d3d11vpp=nvidia-true-hdr=yes"
         );
         assert_eq!(
-            video_filters("", true, true, 1920, 1080),
+            video_filters("", true, true, 1920, 1080, 0),
             "d3d11vpp=scale=2:scaling-mode=nvidia:nvidia-true-hdr=yes"
         );
         assert_eq!(
-            video_filters("vfg", true, false, 2560, 1440),
+            video_filters("vfg", true, false, 2560, 1440, 0),
             "vfg,d3d11vpp=scale=1.5:scaling-mode=nvidia"
+        );
+    }
+    #[test]
+    fn high_rife_reserves_hdr_headroom_without_scaling_down() {
+        assert_eq!(
+            video_filters("fg", true, true, 1920, 1080, 3),
+            "fg,d3d11vpp=scale=1.5:scaling-mode=nvidia:nvidia-true-hdr=yes"
+        );
+        assert_eq!(
+            video_filters("fg", true, true, 3840, 2160, 3),
+            "fg,d3d11vpp=nvidia-true-hdr=yes"
+        );
+        assert_eq!(
+            video_filters("fg", true, false, 1920, 1080, 3),
+            "fg,d3d11vpp=scale=2:scaling-mode=nvidia"
         );
     }
     #[test]
@@ -647,9 +735,9 @@ mod tests {
             (7680, 4320),
             (0, 0),
         ] {
-            assert_eq!(video_filters("vfg", true, false, w, h), "vfg");
+            assert_eq!(video_filters("vfg", true, false, w, h, 0), "vfg");
             assert_eq!(
-                video_filters("vfg", true, true, w, h),
+                video_filters("vfg", true, true, w, h, 0),
                 "vfg,d3d11vpp=nvidia-true-hdr=yes"
             );
         }

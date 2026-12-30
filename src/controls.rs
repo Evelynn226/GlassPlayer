@@ -106,12 +106,12 @@ impl Player {
         if p == "tracks" {
             self.send(json!({"op":"info"}))
         }
-        if self.ui.full {
+        if self.ui.full || self.ui.borderless {
             self.ui.wake = Some(Instant::now())
         }
     }
     fn volume(&mut self, n: f64) {
-        let v = n.clamp(0., 100.).round();
+        let v = n.clamp(0., 200.).round();
         self.lib.prefs["volume"] = json!(v);
         self.send(json!({"op":"volume","value":v}));
         self.dirty = true
@@ -128,8 +128,23 @@ impl Player {
             self.speed(v.as_f64().unwrap_or(1.));
             return;
         }
+        if k == "interpolator" {
+            let p = &mut self.lib.prefs;
+            let old = field(p, k).to_owned();
+            let next = v.as_str().unwrap_or("vfg");
+            if !p["engineFactors"].is_object() {
+                p["engineFactors"] = json!({});
+            }
+            p["engineFactors"][&old] = json!(vfg::factor(p));
+            p["multiple"] = p["engineFactors"][next]
+                .as_i64()
+                .map_or(json!(2), |m| json!(m));
+        }
         if k != "reset" {
             self.lib.prefs[k] = v;
+        }
+        if matches!(k, "multiple" | "interpolator") {
+            self.lib.prefs["multiple"] = json!(vfg::factor(&self.lib.prefs));
         }
         if matches!(
             k,
@@ -137,13 +152,29 @@ impl Player {
         ) {
             look::look(self.hwnd, &self.lib.prefs, self.ui.max)
         }
+        let switching_active_engine = k == "interpolator" && self.lib.prefs["vfg"] == true;
+        if k == "interpolator" {
+            self.sys.warning.clear();
+        }
+        if k == "interpolator" && self.lib.prefs[k] == "vfg" && !self.sys.installed {
+            self.lib.prefs["vfg"] = json!(false);
+        }
         if k == "reset" {
             self.volume(70.);
             self.send(json!({"op":"speed","value":1.}))
         }
         if matches!(k, "hw" | "hdr" | "vsr" | "rtx" | "vfg" | "reset")
+            || switching_active_engine
             || self.lib.prefs["vfg"] == true
-                && matches!(k, "fpsLimit" | "resLimit" | "multiple" | "adaptiveVfg")
+                && matches!(
+                    k,
+                    "fpsLimit"
+                        | "resLimit"
+                        | "multiple"
+                        | "adaptiveVfg"
+                        | "rifeQuality"
+                        | "mvtoolsQuality"
+                )
         {
             self.sys.warning.clear();
             if !self.media.path.is_empty() {
@@ -225,7 +256,7 @@ impl Player {
             return;
         }
         let s = &mut self.ui;
-        let n = list.len().min(((s.h - 36.) / 32.) as usize).min(13);
+        let n = list.len().min(((s.h - 36.) / 32.) as usize).clamp(1, 13);
         let h = n as f32 * 32. + 12.;
         let i = list.iter().position(|(id, _)| id == &selected).unwrap_or(0);
         let pos = i.saturating_sub(n / 2).min(list.len() - n);
@@ -235,11 +266,18 @@ impl Player {
         } else {
             (s.point[1] - h).max(8.)
         };
+        let mut lines = 3u32;
+        unsafe {
+            SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, (&raw mut lines).cast(), 0);
+        }
         s.popup = Some(Popup {
             choices: list,
             selected,
             rect: [x, y, width, h],
             offset: pos,
+            scroll_rows: pos as f32,
+            lines_per_notch: lines.max(1) as f32,
+            cursor: None,
         });
     }
     fn options(&mut self, k: &str) {
@@ -256,7 +294,7 @@ impl Player {
                 .iter()
                 .map(|f| (json!(f), f.clone()))
                 .collect(),
-            _ => choices(k),
+            _ => choices(k, field(&self.lib.prefs, "interpolator")),
         };
         let selected = format!("set:{k}:{}", self.lib.prefs[k]);
         self.popup(
@@ -344,11 +382,13 @@ impl Player {
         if self.log.is_some() {
             self.log(json!({"event":"action","id":id}))
         }
-        let id = if id == "toggle:vfg" && !self.sys.installed {
-            "download"
-        } else {
-            id
-        };
+        let id =
+            if id == "toggle:vfg" && self.lib.prefs["interpolator"] == "vfg" && !self.sys.installed
+            {
+                "download"
+            } else {
+                id
+            };
         let pending = self.ui.confirm.take();
         let id = if let Some((ref action, _)) = pending {
             cx.notify();
@@ -373,7 +413,10 @@ impl Player {
         match op {
             "cancel" | "block" | "" => {}
             "min" => w.minimize_window(),
-            "max" => w.zoom_window(),
+            "max" => {
+                self.save("");
+                w.zoom_window()
+            }
             "quit" => self.close(),
             "move" => w.start_window_move(),
             "pin" => {
@@ -667,7 +710,6 @@ impl Player {
                         self.toast(e.to_string())
                     }
                 }
-                "vfg" if !self.sys.installed => self.download(),
                 "glass" => {
                     self.change("glass", json!(self.lib.prefs["glass"] != true), w);
                     self.update_images(w, cx)
@@ -792,6 +834,10 @@ impl Player {
                         | "ArrowRight"
                         | "Shift+ArrowLeft"
                         | "Shift+ArrowRight"
+                        | "Ctrl+ArrowLeft"
+                        | "Ctrl+ArrowRight"
+                        | "Ctrl+Shift+ArrowLeft"
+                        | "Ctrl+Shift+ArrowRight"
                         | "Alt+F4"
                 )
                 || ["up", "down", "normal", "toggle"]
@@ -814,6 +860,26 @@ impl Player {
             self.save("");
             return;
         }
+        if let Some(p) = &mut self.ui.popup {
+            if k == "Enter"
+                && let Some(i) = p.cursor
+            {
+                let id = p.choices[i].0.clone();
+                self.act(&id, w, cx);
+                return;
+            }
+            let step = match k {
+                "ArrowUp" => -1,
+                "ArrowDown" => 1,
+                "PageUp" => -(p.rows() as isize),
+                "PageDown" => p.rows() as isize,
+                _ => 0,
+            };
+            if step != 0 {
+                p.navigate(step);
+                return;
+            }
+        }
         if k == "Escape" {
             if self.ui.popup.take().is_some() {
                 return;
@@ -829,6 +895,14 @@ impl Player {
         }
         self.ui.popup = None;
         let p = &self.lib.prefs;
+        if let Some(d) = jump_distance(k, p) {
+            self.seek(
+                self.media.pos + d,
+                (p["seekMode"] == "fast") != e.keystroke.modifiers.shift,
+                d,
+            );
+            return;
+        }
         if let Some(v) = p["presets"]
             .as_array()
             .into_iter()
@@ -854,20 +928,6 @@ impl Player {
                     i.saturating_sub(1)
                 }],
             )
-        } else if matches!(
-            k,
-            "ArrowRight" | "ArrowLeft" | "Shift+ArrowRight" | "Shift+ArrowLeft"
-        ) {
-            let d = if k.ends_with("Right") {
-                num(p, "forward")
-            } else {
-                -num(p, "backward")
-            };
-            self.seek(
-                self.media.pos + d,
-                (p["seekMode"] == "fast") != e.keystroke.modifiers.shift,
-                d,
-            );
         } else if matches!(k, "ArrowUp" | "ArrowDown") {
             self.volume(num(p, "volume") + if k == "ArrowUp" { 5. } else { -5. });
             self.toast(format!("音量  {}%", num(&self.lib.prefs, "volume")))
@@ -883,12 +943,21 @@ impl Player {
         let s = &mut self.ui;
         let pt = [e.position.x.into(), e.position.y.into()];
         if let Some(p) = s.popup.as_mut() {
-            let max = p
-                .choices
-                .len()
-                .saturating_sub(((p.rect[3] - 12.) / 32.) as usize);
-            p.offset =
-                (p.offset as isize - delta.signum() as isize * 3).clamp(0, max as isize) as usize
+            // rf-gpui splits a single wheel notch across several redraws.
+            // Accumulate the actual distance, including precision touchpad input.
+            let rows = match e.delta {
+                gpui::ScrollDelta::Lines(d) => d.y / p.lines_per_notch,
+                gpui::ScrollDelta::Pixels(_) => delta / 32.,
+            };
+            p.scroll_by(-rows);
+            if inside(p.rect, pt) {
+                let row = ((pt[1] - p.rect[1] - 6.) / 32.).floor();
+                s.hover = if row >= 0. && row < p.rows() as f32 {
+                    p.choices[p.offset + row as usize].0.clone()
+                } else {
+                    String::new()
+                };
+            }
         } else if !s.panel.is_empty() && inside(s.side, pt) {
             s.scroll = (s.scroll - delta).clamp(0., s.limit)
         } else if s.info && inside(s.card, pt) {
@@ -917,7 +986,7 @@ impl Player {
             "sl" => {
                 let k = parts[1];
                 if k == "volume" {
-                    self.volume(t as f64 * 100.)
+                    self.volume(t as f64 * 200.)
                 } else {
                     self.lib.prefs[k] = json!(if k == "size" {
                         (12. + t * 8.).round()
@@ -1032,17 +1101,23 @@ impl Player {
     pub fn up(&mut self, e: &MouseUpEvent, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(hit) = self.ui.drag.take() {
             self.drag(&hit, [e.position.x.into(), e.position.y.into()], w, cx);
-            if let Some(t) = self.ui.seek.take() {
-                self.seek(
-                    t,
-                    (self.lib.prefs["seekMode"] != "exact") != e.modifiers.shift,
-                    0.,
-                )
-            }
+            self.end_scrub(e.modifiers.shift);
             if self.dirty {
                 self.save("")
             }
             cx.notify()
+        }
+    }
+    pub fn end_scrub(&mut self, shift: bool) {
+        if let Some(t) = self.ui.seek.take() {
+            let dragging = std::mem::take(&mut self.media.scrubbing);
+            let mode = field(&self.lib.prefs, "seekMode");
+            let fast = if dragging {
+                mode == "fast"
+            } else {
+                mode != "exact"
+            };
+            self.seek(t, fast != shift, 0.);
         }
     }
     pub fn motion(&mut self, e: &MouseMoveEvent, w: &mut Window, cx: &mut Context<Self>) {
@@ -1050,17 +1125,36 @@ impl Player {
         self.ui.point = pt;
         self.ui.last_move = Some(Instant::now());
         if let Some(hit) = self.ui.drag.clone() {
+            let previous = self.ui.seek;
             self.drag(&hit, pt, w, cx);
+            if self.ui.seek != previous
+                && let Some(t) = self.ui.seek
+                && self.media.loaded
+            {
+                if !self.media.scrubbing {
+                    self.media.scrubbing = true;
+                    self.media.resume_after_scrub = !self.media.paused && !self.media.ended;
+                    self.send(json!({"op":"scrubPause","value":true}));
+                }
+                // At most one in-flight decode plus the latest pointer target.
+                self.seek(t, false, 0.);
+            }
             return;
         }
         let s = &mut self.ui;
         let hot = s.hit(pt);
-        let top =
-            !s.full && self.lib.prefs["fixedTop"] != true && pt[1] < if s.top { 51. } else { 19. };
+        if let Some(p) = &mut s.popup
+            && p.cursor.take().is_some()
+        {
+            cx.notify()
+        }
+        let top = !s.full
+            && (s.borderless || self.lib.prefs["fixedTop"] != true)
+            && pt[1] < if s.top { 51. } else { 19. };
         if top {
             s.top_since = Some(Instant::now())
         }
-        if s.full && (pt[1] >= s.h - 14. || s.visible() && pt[1] > s.h - 90.) {
+        if s.borderless || s.full && (pt[1] >= s.h - 14. || s.visible() && pt[1] > s.h - 90.) {
             s.wake = Some(Instant::now());
             cx.notify()
         }
@@ -1072,4 +1166,29 @@ impl Player {
             cx.notify()
         }
     }
+}
+
+fn jump_distance(k: &str, p: &Value) -> Option<f64> {
+    let (ctrl, k) = k.strip_prefix("Ctrl+").map_or((false, k), |v| (true, v));
+    let (field, sign) = match (ctrl, k.strip_prefix("Shift+").unwrap_or(k)) {
+        (false, "ArrowLeft") => ("backward", -1.),
+        (false, "ArrowRight") => ("forward", 1.),
+        (true, "ArrowLeft") => ("ctrlBackward", -1.),
+        (true, "ArrowRight") => ("ctrlForward", 1.),
+        _ => return None,
+    };
+    Some(num(p, field).clamp(1., 600.) * sign)
+}
+#[test]
+fn independent_jump_intervals() {
+    let p = json!({"forward":7,"backward":3,"ctrlForward":37,"ctrlBackward":22});
+    for (key, value) in [
+        ("ArrowRight", 7.),
+        ("ArrowLeft", -3.),
+        ("Ctrl+ArrowRight", 37.),
+        ("Ctrl+Shift+ArrowLeft", -22.),
+    ] {
+        assert_eq!(jump_distance(key, &p), Some(value))
+    }
+    assert_eq!(jump_distance("Alt+ArrowLeft", &p), None);
 }

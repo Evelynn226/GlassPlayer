@@ -4,7 +4,7 @@
 <h1 align="center">GlassPlayer</h1>
 <p align="center">
   用 Rust 编写的 Windows 本地视频播放器，采用 <strong><a href="https://github.com/gelenmedya/rf-gpui">GPUI 原生界面</a></strong> 和 libmpv 播放引擎<br>
-  支持实时玻璃界面、硬件解码、原生 HDR 输出与 Dolby Vision 色调映射<br>可选 NVIDIA RTX 超分辨率、视频 HDR 和 VFG 插帧
+  支持实时玻璃界面、硬件解码、原生 HDR 输出与 Dolby Vision 色调映射<br>可选 NVIDIA RTX 超分辨率、视频 HDR，支持 NVIDIA VFG、RIFE 和 CPU MVTools 三种插帧引擎
 </p>
 <p align="center">
   <strong>简体中文</strong> · <a href="./README.en.md">English</a>
@@ -13,6 +13,7 @@
   <a href="#播放列表">播放列表</a> ·
   <a href="#玻璃效果">玻璃效果</a> ·
   <a href="#画面与色彩">画面与色彩</a> ·
+  <a href="#视频插帧">视频插帧</a> ·
   <a href="#快捷键">快捷键</a> ·
   <a href="#从源码构建">从源码构建</a>
 </p>
@@ -39,7 +40,7 @@
 ## 开始使用
 
 1. 从 [Releases](https://github.com/Evelynn226/GlassPlayer/releases) 获取安装程序。
-2. 选择当前账户可写的安装目录，例如 `D:\GlassPlayer`。安装无需管理员权限，也无需额外安装编解码器包。从 0.4.x 升级时，请先关闭播放器，选择原安装目录覆盖安装，即可保留设置、播放列表、历史记录和已下载的 VFG 组件。
+2. 选择当前账户可写的安装目录，例如 `D:\GlassPlayer`。安装无需管理员权限，也无需额外安装编解码器包。从旧版升级时，请先关闭播放器，选择原安装目录覆盖安装，即可保留设置、播放列表、历史记录和已下载的 VFG 组件。
 3. 按 **Ctrl + O** 打开视频，也可以拖入文件或文件夹。按 **T** 切换音轨、选择字幕或加载本地字幕。
 
 支持 Windows 10 2004（内部版本 19041）及以上的 x64 系统，推荐 Windows 11。从 **1.0.0** 起，GlassPlayer 不再依赖 WebView2 运行时。建议使用近期显卡驱动。普通播放无需 NVIDIA 显卡。
@@ -79,11 +80,13 @@ GlassPlayer 使用 RustyFiles 的 GPUI 分支 [rf-gpui](https://github.com/gelen
 
 最大化窗口时，标题栏和播放控制栏使用半透明亚克力效果。还原窗口后，边缘会恢复你设置的折射度。
 
+在「设置 → 外观」开启「无边框模式」后，播放时移出鼠标或静止约 2 秒，控制栏会自动隐藏。再次移动鼠标即可唤出。此选项默认关闭。
+
 ## 跳转与倍速
 
 **快速找场景，精确看细节。** 默认点击进度条会先跳到附近的关键帧，若与目标时间相差超过 1.5 秒，播放器会自动精确定位。按 **← / →** 会精确后退或前进 5 秒。遇到关键帧相隔很远的视频，按住 **Shift** 再点击进度条即可按时间定位。按住 **Shift** 再按方向键则临时使用快速定位。
 
-可以在「设置 → 跳转」分别设置前进和后退的秒数（1–600 秒）。例如，看课程时可以把后退设为 3 秒，前进设为 15 秒。
+按住鼠标左键拖动进度条，画面会跟随拖动位置更新，松开后从选定位置继续。**Ctrl + ← / →** 默认后退或前进 30 秒。可以在「设置 → 跳转」分别设置普通方向键和 Ctrl 组合键的前进、后退秒数（1–600 秒）。例如，看课程时可以把后退设为 3 秒，前进设为 15 秒。
 
 **为常用速度分配按键。** 在「设置 → 倍速 → 固定倍速」添加 **0.25×–4×** 的任意倍速，步进为 0.01。点击右侧按钮录入组合键，按 **Esc** 取消，按 **Delete** 清除。播放时启用音调校正。默认按 **V** 在原速和 2× 之间切换。
 
@@ -119,22 +122,53 @@ GlassPlayer 使用 RustyFiles 的 GPUI 分支 [rf-gpui](https://github.com/gelen
 
 ### NVIDIA 视频增强
 
-在「设置 → 增强」中分别启用，三项默认均关闭。具体效果取决于显卡、驱动设置和片源。
+在「设置 → 增强」中分别启用，以下两项默认均关闭。具体效果取决于显卡、驱动设置和片源。
 
 | 选项 | 用途 |
 | --- | --- |
 | 视频超分辨率 · VSR | 按片源尺寸请求最高 2 倍放大，长边上限 3840、短边上限 2160，已达上限时跳过超分辨率 |
 | RTX 视频 HDR | 将 SDR 视频转换为 HDR，原生 HDR 视频无需开启 |
-| NVIDIA VFG 插帧 | 使用兼容的 RTX 40 / 50 系列显卡生成中间帧，支持 2×–8× 或按刷新率自动选择倍率 |
-> VFG 插帧推荐2x模式，更多倍数会显著增加GPU渲染负担造成视频掉帧卡顿。
+
+## 视频插帧
+
+从 **1.1.0** 起，除了 NVIDIA VFG，还可以用 **RIFE** 或 **CPU MVTools** 生成中间帧。按 **Ctrl + ,** 打开「设置 → 增强」，选择「插帧引擎」，开启「生成中间帧」。建议先试 **2×**。以 24 fps 的电影为例，原速播放时每两帧之间补一帧，输出可达 48 fps，片长和音调保持不变。
+
+| 插帧引擎 | 推荐配置 | 固定倍率 | 如何获取 |
+| --- | --- | --- | --- |
+| **NVIDIA VFG** | GeForce RTX 40 / 50 系列 | 2×–8× | 首次使用按需下载 |
+| **RIFE · 测试版** | 支持 Vulkan 的独显，如 RTX 20 / 30 系列、AMD Radeon RX、Intel Arc | 2×、3×、4× | 安装包内置 RIFE 4.22 Lite |
+| **CPU MVTools** | 使用核显或显卡负载较高，建议搭配 6 核及以上 CPU | 2×、3×、4× | 安装包内置 MVTools 29 |
+
+![GlassPlayer 1.1.0 实机截图，右侧选中 CPU MVTools 均衡档，左侧信息卡显示源帧率 24 fps、当前帧率 48 fps](docs/images/interpolation.webp)
+
+**画质怎么选？** RIFE 使用神经网络推算中间帧，MVTools 用 CPU 分析前后两帧中物体的移动方向和距离。两者都提供三档画质，只限制计算中间帧时的画面长边，原始帧保留原分辨率。播放器分别记住每个引擎的倍率，以及 RIFE 和 MVTools 各自的画质。
+
+| 画质 | 计算长边上限 | 适用场景 |
+| --- | ---: | --- |
+| 性能 | 960 px | 播放 4K 视频或使用较高倍率时出现卡顿 |
+| **均衡（默认）** | **1280 px** | 日常观影，建议从 2× 开始 |
+| 高质量 | 1920 px | 更在意细小文字和画面边缘，建议搭配 2× |
+
+两种引擎都会检查相邻原帧，尽量保留静止的文字和高对比度边缘，减少背景移动时内嵌字幕忽明忽暗的现象。快速运动、遮挡和切镜时仍可能出现伪影。
+
+> **遇到卡顿时**，按 **I** 查看「当前帧率」和「丢帧」。如果丢帧数持续增加，先把倍率调回 2×，再降低画质，或暂时关闭 VSR、RTX 视频 HDR。RIFE 仍处于测试阶段，若播放不流畅，请切换引擎或关闭插帧。
+
 <details>
-<summary><strong>按需下载 VFG 和设置插帧条件</strong></summary>
+<summary><strong>自动倍率、插帧条件与 4K 倍速播放</strong></summary>
 
-1. 在「NVIDIA VFG 插帧」下点「下载」，阅读[许可说明](licenses/NVIDIA-VFG.txt)，选择「同意并启用」。程序从 NVIDIA 官方分发源下载约 **179.1 MiB**，逐个校验 SHA-256。安装后约占 **204 MiB**，建议预留 500 MiB 临时空间。
-2. 默认对帧率不超过屏幕刷新率一半、分辨率不超过 4K 的视频使用 2× 插帧。也可以指定帧率和分辨率上限，或让程序按屏幕刷新率或其一半选择最高可用整数倍率，最高 8×。刷新率低于 100 Hz 时，半刷新率选项按完整刷新率计算。
-3. 播放时查看「正在插帧」或跳过原因。首次载入模型和精确跳转可能有短暂停顿，出现丢帧可降低倍率。
+- 插帧默认关闭。首次开启时，默认对帧率不超过屏幕刷新率一半、分辨率不超过 4K 的视频使用 2× 插帧。可修改「帧率条件」和「分辨率条件」，不满足条件时设置页会显示跳过原因。
+- 「目标倍率」可选固定倍率，也可按屏幕刷新率或其一半自动选择整数倍率，最高不超过各引擎的上限。刷新率低于 100 Hz 时，半刷新率选项按完整刷新率计算。
+- RIFE 在自动模式下会根据负载减少补帧数量。VFG 默认开启「4K 倍速自适应插帧」，加速播放 4K 视频时以约 75 fps 为目标调整补帧数量，优先保留原始帧。
+- RIFE 固定 3× 或 4× 并同时开启 VSR 和 RTX 视频 HDR 时，VSR 放大上限分别为 2880 × 1620 和 2560 × 1440，原生 4K 画面不会缩小。
 
-组件位于安装目录下的 `Components\VFG-1.3.1`，再次开启无需重新下载。无需 Python、PyTorch 或 CUDA Toolkit。普通播放、VSR 和 RTX 视频 HDR 均不会触发这项下载。
+</details>
+
+<details>
+<summary><strong>按需下载 NVIDIA VFG</strong></summary>
+
+选择「NVIDIA VFG」，点「下载组件」，阅读[许可说明](licenses/NVIDIA-VFG.txt)，选择「同意并启用」。程序从 NVIDIA 官方分发源下载约 **179.1 MiB**，逐个校验 SHA-256。安装后约占 **204 MiB**，建议预留 500 MiB 临时空间。
+
+组件位于安装目录下的 `Components\VFG-1.3.1`，再次开启无需重新下载。无需 Python、PyTorch 或 CUDA Toolkit。普通播放、RIFE、MVTools、VSR 和 RTX 视频 HDR 均不会触发这项下载。
 
 </details>
 
@@ -144,7 +178,8 @@ GlassPlayer 使用 RustyFiles 的 GPUI 分支 [rf-gpui](https://github.com/gelen
 | --- | --- |
 | 打开视频 / 设置 | `Ctrl + O` / `Ctrl + ,` |
 | 播放或暂停 / 停止 / 静音 | `空格` / `S` / `M` |
-| 后退或前进 / 调节音量 | `←` `→` / `↑` `↓` |
+| 后退或前进（默认 5 秒） / 调节音量（最高 200%） | `←` `→` / `↑` `↓` |
+| 大步后退或前进（默认 30 秒） | `Ctrl + ←` / `Ctrl + →` |
 | 临时切换快速与精确定位 | `Shift` + 点击进度条或按 `←` `→` |
 | 上一个 / 下一个 | `Page Up` / `Page Down` |
 | 上一帧 / 下一帧 | `,` / `.` |
@@ -204,7 +239,7 @@ GlassPlayer 使用 RustyFiles 的 GPUI 分支 [rf-gpui](https://github.com/gelen
 
 ## 从源码构建
 
-准备 Windows x64、Rust stable MSVC、Visual Studio C++ 生成工具、Windows SDK、PowerShell、curl 和支持 7z 的 tar。首次构建需要联网获取依赖，包括固定版本的 rf-gpui、rf-glass、libmpv 和 VapourSynth。构建脚本会校验下载的二进制归档。
+准备 Windows x64、Rust stable MSVC、Visual Studio C++ 生成工具、Windows SDK、PowerShell、curl 和支持 7z 的 tar。首次构建需要联网获取依赖，包括固定版本的 rf-gpui、rf-glass、libmpv、VapourSynth、MVTools 插件以及 RIFE 插件和模型。构建脚本会校验下载的二进制归档。
 
 ```powershell
 .\tools\build.ps1
@@ -229,5 +264,4 @@ python tools/pack.py
 
 [项目主页](https://github.com/Evelynn226/GlassPlayer) · [第三方组件与许可](THIRD-PARTY.md) · [rf-gpui 许可](licenses/rf-gpui-Apache.txt) · [rf-glass 许可](licenses/rf-glass-MIT.txt)
 
-<sub>展示图取自 GlassPlayer 0.3.0 实机界面，使用原创湖景示例片段和 SDR 输出。主图另加背景，信息卡为局部截图。实际玻璃效果随桌面和设置变化，截图仅用于展示界面。</sub>
-
+<sub>插帧设置图取自 GlassPlayer 1.1.0，其余展示图取自 0.3.0 实机界面，使用原创湖景示例片段和 SDR 输出。主图另加背景，信息卡为局部截图。实际玻璃效果随桌面和设置变化，截图仅用于展示界面。</sub>

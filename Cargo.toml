@@ -1,6 +1,6 @@
 [package]
 name="GlassPlayer"
-version="1.0.0"
+version="1.1.0"
 edition="2024"
 
 [[bin]]
@@ -13,7 +13,7 @@ semver='1'
 winreg='0.56'
 serde={version='1',features=['derive']}
 gpui = {version="=0.3.0",default-features=false}
-gpui_platform = {version="=0.3.0",default-features=false}
+gpui_platform_windows = {version="=0.3.0",default-features=false,features=["d3d11"]}
 raw-window-handle="0.6"
 async-channel="2"
 base64 = "0.23"
@@ -42,16 +42,8 @@ debug = 0
 gpui_derive_refineable = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
 gpui = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
 gpui-macros = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
-gpui_platform = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
-gpui_platform_apple = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
-gpui_platform_ios = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
-gpui_platform_linux = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
-gpui_platform_macos = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
-gpui_platform_web = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
 gpui_platform_windows = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
 gpui_renderer_d3d11 = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
-gpui_renderer_metal = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
-gpui_renderer_wgpu = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
 gpui_scheduler = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
 gpui_shared_string = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }
 gpui_util = { git = "https://github.com/gelenmedya/rf-gpui", rev = "49ca46f4a5729db2d66ed6e9b6d2d399288f1084" }

@@ -235,12 +235,67 @@ pub fn uninstall(dir: &Path) {
     let _ = fs::remove_dir(&root);
     let _ = fs::remove_dir(root.parent().unwrap());
 }
+pub fn max_factor(engine: &str) -> i64 {
+    if engine == "vfg" { 8 } else { 4 }
+}
+// Bound the processing resolution independently of the requested multiplier.
+pub fn quality_cap(value: &serde_json::Value) -> i64 {
+    value
+        .as_i64()
+        .filter(|n| matches!(n, 960 | 1280 | 1920))
+        .unwrap_or(1280)
+}
+pub fn engine_quality(p: &serde_json::Value) -> Option<i64> {
+    match p["interpolator"].as_str()? {
+        "rife" => Some(quality_cap(&p["rifeQuality"])),
+        "mvtools" => Some(quality_cap(&p["mvtoolsQuality"])),
+        _ => None,
+    }
+}
+pub fn factor(p: &serde_json::Value) -> i64 {
+    let engine = p["interpolator"].as_str().unwrap_or("vfg");
+    match p["multiple"].as_i64().unwrap_or(2) {
+        n @ (-1 | 0) => n,
+        n => n.clamp(2, max_factor(engine)),
+    }
+}
 // Load just the local bridge before mpv starts scheduling its first batch.
 // CUDA and the model remain lazy. Keep one reference for the process lifetime.
-pub fn prepare(dir: &Path) -> Result<()> {
+pub fn prepare(dir: &Path, engine: &str) -> Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::System::LibraryLoader::*;
-    validate(dir)?;
+    if engine == "mvtools" {
+        ensure!(bridge(dir), "插帧接口损坏，请修复安装");
+        ensure!(
+            digest(&dir.join("Components/mvtools-29/mvtools.dll")).is_ok_and(
+                |h| h == "8b012d77d0f897d4d586c81880749f81e11a2dbb6f3bd6b798d3ae15628340b3"
+            ),
+            "MVTools 组件缺失或损坏，请修复安装"
+        );
+    } else if engine == "rife" {
+        ensure!(bridge(dir), "插帧接口损坏，请修复安装");
+        for (name, hash) in [
+            (
+                "rife.dll",
+                "36a25b471be88e6f915320c818022dc8657dd9beac22a8c3158bd7f4260cc410",
+            ),
+            (
+                "flownet.bin",
+                "792da5d62937199886bf8bb781ab8e0eddf663854d57e4a43cd7b32e4e81b29b",
+            ),
+            (
+                "flownet.param",
+                "091119e19a5891a5477de8f90b3c9e979baece5ee57c27d4e4138a6cc2552cc3",
+            ),
+        ] {
+            ensure!(
+                digest(&dir.join("Components/rife-v4.22-lite").join(name)).is_ok_and(|v| v == hash),
+                "RIFE 组件缺失或损坏，请修复安装"
+            );
+        }
+    } else {
+        validate(dir)?;
+    }
     if export(c"glassVfgBudget").is_none() {
         let path = dir.join("GlassVFG.dll");
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
@@ -325,6 +380,31 @@ pub fn uhd_limit(fps: f64, speed: f64) -> i32 {
     }
     (((75. / (fps * speed) - 1.) * 8. + 0.001).floor() as i32).clamp(0, 56) * 125
 }
+// RIFE runs one inference per intermediate frame. Limit both Vulkan work
+// and the number of frames being copied back and presented at the target speed.
+pub fn rife_limit(fps: f64, speed: f64, uhd: bool, long_side: u32) -> i32 {
+    let rate = fps * speed;
+    if !rate.is_finite() || rate <= 0. {
+        return 1000;
+    }
+    let (output, generated): (f64, f64) = if uhd { (75., 37.5) } else { (100., 50.) };
+    // Full HD inference costs ~2.25 times as many pixels as 720p.
+    // Start automatic mode conservatively instead of queuing a burst of
+    // frames before the first feedback sample. Fixed factors bypass this.
+    let generated = if long_side > 1280 {
+        generated.min(30.)
+    } else {
+        generated
+    };
+    let extra = generated.min(output - rate) / rate;
+    // Above 2x use only whole multipliers. The native graph can switch from
+    // any configured multiplier to an exact midpoint without reloading RIFE.
+    if extra >= 1. {
+        ((extra + 0.001).floor() as i32).min(7) * 1000
+    } else {
+        ((extra * 8. + 0.001).floor() as i32).max(0) * 125
+    }
+}
 impl Pacing {
     pub fn reset(&mut self) {
         *self = Self::default();
@@ -338,7 +418,7 @@ impl Pacing {
         }
     }
 
-    pub fn update(&mut self, full: i32, speed: f64, drops: u64, lag: f64) -> i32 {
+    pub fn update(&mut self, full: i32, speed: f64, drops: u64, lag: f64, rife: bool) -> i32 {
         if self.speed != speed || self.limit != full || self.previous > drops {
             *self = Self {
                 speed,
@@ -350,7 +430,7 @@ impl Pacing {
         }
         let lost = drops - self.previous;
         self.previous = drops;
-        if speed <= 1.0 {
+        if !rife && speed <= 1.0 {
             return full;
         }
         // Each sample spans about 120 ms. Ignore isolated late frames and
@@ -362,6 +442,7 @@ impl Pacing {
             self.pressure += 1;
             if self.pressure >= 2 || lag > 0.12 {
                 self.extra = match self.extra {
+                    2001.. if rife => 2000,
                     1001.. => 1000,
                     751.. => 500,
                     376.. => 250,
@@ -375,7 +456,11 @@ impl Pacing {
             if self.extra < full {
                 self.stable += 1;
                 if self.stable >= 96 {
-                    self.extra = (self.extra + 125).min(full);
+                    self.extra = if rife && self.extra >= 1000 {
+                        (self.extra + 1000).min(full)
+                    } else {
+                        (self.extra + 125).min(full)
+                    };
                     self.stable = 0;
                 }
             }
@@ -404,17 +489,36 @@ mod tests {
     #[test]
     fn vfg_preserves_full_rate_until_sustained_pressure() {
         let mut p = Pacing::default();
-        assert_eq!(p.update(1000, 1.5, 0, 0.), 1000);
-        assert_eq!(p.update(1000, 1.5, 3, 0.), 1000);
-        assert_eq!(p.update(1000, 1.5, 3, 0.), 1000);
-        assert_eq!(p.update(1000, 1.5, 7, 0.), 1000);
-        assert_eq!(p.update(1000, 1.5, 10, 0.), 500);
+        assert_eq!(p.update(1000, 1.5, 0, 0., false), 1000);
+        assert_eq!(p.update(1000, 1.5, 3, 0., false), 1000);
+        assert_eq!(p.update(1000, 1.5, 3, 0., false), 1000);
+        assert_eq!(p.update(1000, 1.5, 7, 0., false), 1000);
+        assert_eq!(p.update(1000, 1.5, 10, 0., false), 500);
         for _ in 0..101 {
-            p.update(1000, 1.5, 10, 0.);
+            p.update(1000, 1.5, 10, 0., false);
         }
         assert_eq!(p.extra, 625);
-        assert_eq!(p.update(1000, 1., 12, 0.2), 1000);
-        assert_eq!(p.update(1000, 1.5, 12, 0.), 1000);
+        assert_eq!(p.update(1000, 1., 12, 0.2, false), 1000);
+        assert_eq!(p.update(1000, 1.5, 12, 0., false), 1000);
+    }
+    #[test]
+    fn rife_budgets_synthesis_and_reacts_even_at_normal_speed() {
+        assert_eq!(rife_limit(23.976, 1.5, false, 1280), 1000);
+        assert_eq!(rife_limit(24., 2., false, 960), 1000);
+        assert_eq!(rife_limit(25., 1.5, true, 1280), 1000);
+        assert_eq!(rife_limit(25., 2., true, 1280), 500);
+        assert_eq!(rife_limit(60., 1., true, 1280), 250);
+        assert_eq!(rife_limit(60., 2., true, 1280), 0);
+        assert_eq!(rife_limit(24., 1., false, 1920), 1000);
+        assert_eq!(rife_limit(24., 1., false, 1280), 2000);
+        let mut p = Pacing::default();
+        assert_eq!(p.update(1000, 1., 0, 0., true), 1000);
+        assert_eq!(p.update(1000, 1., 2, 0., true), 1000);
+        assert_eq!(p.update(1000, 1., 5, 0.05, true), 500);
+        for _ in 0..101 {
+            p.update(1000, 1., 5, 0., true);
+        }
+        assert_eq!(p.extra, 625);
     }
     #[test]
     fn reject_corrupt_or_short_components() {
@@ -437,4 +541,41 @@ mod tests {
         }
         assert!(PARTS.iter().map(|p| p.packed).sum::<usize>() < 180 * 1024 * 1024);
     }
+}
+
+fn recommended(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    name.split_once("RTX ").is_some_and(|(_, rest)| {
+        let digits = rest
+            .split(|c: char| !c.is_ascii_digit())
+            .next()
+            .unwrap_or("");
+        digits.len() == 4 && (digits.starts_with("40") || digits.starts_with("50"))
+    })
+}
+pub fn preferred() -> &'static str {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    static GPU: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    GPU.get_or_init(|| {
+        let mut d = DISPLAY_DEVICEW {
+            cb: size_of::<DISPLAY_DEVICEW>() as u32,
+            ..Default::default()
+        };
+        for index in 0..64 {
+            if unsafe { EnumDisplayDevicesW(std::ptr::null(), index, &mut d, 0) } == 0 {
+                break;
+            }
+            if recommended(&String::from_utf16_lossy(&d.DeviceString)) {
+                return "vfg";
+            }
+        }
+        "rife"
+    })
+}
+#[test]
+fn gpu_recommendations() {
+    assert!(recommended("NVIDIA GeForce RTX 4070 Ti SUPER"));
+    assert!(recommended("NVIDIA GeForce RTX 5090 Laptop GPU"));
+    assert!(!recommended("NVIDIA GeForce RTX 3090"));
+    assert!(!recommended("AMD Radeon RX 7900 XTX"));
 }

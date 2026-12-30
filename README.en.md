@@ -5,7 +5,7 @@
 <p align="center">
   A local video player for Windows, written in Rust with a <strong><a href="https://github.com/gelenmedya/rf-gpui">native GPUI interface</a></strong> and the libmpv playback engine<br>
   Featuring real-time glass effects, hardware decoding, native HDR output, and Dolby Vision tone mapping<br>
-  With optional NVIDIA RTX Video Super Resolution, RTX Video HDR, and VFG frame interpolation
+  Optional NVIDIA RTX Video Super Resolution and RTX Video HDR, with frame interpolation via NVIDIA VFG, RIFE, or CPU MVTools
 </p>
 <p align="center">
   <a href="./README.md">简体中文</a> · <strong>English</strong>
@@ -14,6 +14,7 @@
   <a href="#playlists">Playlists</a> ·
   <a href="#glass-effects">Glass Effects</a> ·
   <a href="#video-and-color">Video and Color</a> ·
+  <a href="#frame-interpolation">Frame Interpolation</a> ·
   <a href="#keyboard-shortcuts">Keyboard Shortcuts</a> ·
   <a href="#building-from-source">Building from Source</a>
 </p>
@@ -32,12 +33,14 @@ Drop a video or an entire season into the window. Single-click the video to paus
 >
 > I want these apps to be simple, smooth, and good-looking. Fewer features I don’t need, more care in the ones I use every day.
 
-🎉 Try [GlassImage](https://github.com/Evelynn226/GlassImage), an elegant image viewer that pairs well with GlassPlayer.
+> If you enjoy the Glass projects, please give this repository a star in the top right. Thank you! 🙏
+
+### 🎉 Try [GlassImage](https://github.com/Evelynn226/GlassImage), an elegant image viewer that pairs well with GlassPlayer.
 
 ## Getting Started
 
 1. Download the installer from [Releases](https://github.com/Evelynn226/GlassPlayer/releases).
-2. Choose a folder your account can write to, such as `D:\GlassPlayer`. You don’t need administrator privileges or a separate codec pack. If you’re upgrading from 0.4.x, close the player first, then install over the existing copy in the same folder. This preserves your settings, playlists, playback history, and downloaded VFG components.
+2. Choose a folder your account can write to, such as `D:\GlassPlayer`. You don’t need administrator privileges or a separate codec pack. If you’re upgrading from an earlier version, close the player first, then install over the existing copy in the same folder. This preserves your settings, playlists, playback history, and downloaded VFG components.
 3. Press **Ctrl + O** to open a video, or drag files or folders into the window. Press **T** to switch audio tracks, select subtitles, or load a local subtitle file.
 
 GlassPlayer supports Windows 10 version 2004 (build 19041) or later on x64. Windows 11 and a recent graphics driver are recommended. As of **1.0.0**, GlassPlayer no longer requires the WebView2 Runtime. You don’t need an NVIDIA GPU for standard playback.
@@ -78,11 +81,13 @@ Press **Ctrl + ,** to open Settings. Under **Appearance**, choose a dark or ligh
 
 When the window is maximized, the title bar and playback controls use a translucent acrylic effect. Restoring the window brings back your chosen edge refraction.
 
+Enable **Borderless Mode** under **Settings → Appearance** to hide the controls during playback when the pointer leaves the window or stays still for about two seconds. Move the pointer again to bring them back. This option is off by default.
+
 ## Seeking and Playback Speed
 
 **Find scenes quickly or seek to an exact moment.** By default, clicking the seek bar first jumps to a nearby keyframe. If that lands more than 1.5 seconds from the target time, the player automatically performs an exact seek. Press **← / →** to seek backward or forward by exactly five seconds. If the video has widely spaced keyframes, hold **Shift** and click the seek bar to seek directly to the target time. Holding **Shift** while pressing an arrow key temporarily switches to fast seeking instead.
 
-Under **Settings → Seeking**, you can set forward and backward seek intervals independently, from 1 to 600 seconds. For example, when watching a course, you might set backward seeking to 3 seconds and forward seeking to 15 seconds.
+Drag the seek bar with the left mouse button held down to preview the video as you scrub. Release the mouse button to jump to that position. **Ctrl + ← / →** jumps backward or forward by 30 seconds by default. Under **Settings → Seeking**, you can set all four intervals independently, from 1 to 600 seconds. For example, when watching a course, you might set backward seeking to 3 seconds and forward seeking to 15 seconds.
 
 **Assign shortcuts to your favorite speeds.** Under **Settings → Playback Speed → Preset Speeds**, add any speed from **0.25× to 4×** in increments of 0.01. Click the button on the right to record a shortcut, press **Esc** to cancel, or press **Delete** to clear it. Pitch correction is enabled during playback. By default, **V** toggles between normal speed and 2×.
 
@@ -118,24 +123,53 @@ GlassPlayer identifies `.mpv` and `.mvp` files by their contents. Some `.mvp` fi
 
 ### NVIDIA Video Enhancements
 
-Enable these features individually under **Settings → Enhancements**. All three are off by default. Results depend on your GPU, driver settings, and source video.
+Enable these features individually under **Settings → Enhancements**. Both are off by default. Results depend on your GPU, driver settings, and source video.
 
 | Option | What it does |
 | --- | --- |
 | RTX Video Super Resolution (VSR) | Requests up to 2× upscaling based on the source dimensions, capped at 3840 pixels on the long edge and 2160 on the short edge. Skips upscaling if the source is already at the limit |
 | RTX Video HDR | Converts SDR video to HDR. Not needed for native HDR video |
-| NVIDIA VFG Frame Interpolation | Generates intermediate frames on compatible GeForce RTX 40- and 50-series GPUs. Supports 2×–8× interpolation or automatic multiplier selection based on the display refresh rate |
 
-> For VFG frame interpolation, **2×** is recommended. Higher multipliers substantially increase GPU rendering load and can cause dropped frames or stuttering.
+## Frame Interpolation
+
+Starting with **1.1.0**, GlassPlayer can generate intermediate frames with **RIFE** or **CPU MVTools** as well as NVIDIA VFG. Press **Ctrl + ,**, open **Settings → Enhancements**, choose a **Frame Interpolation Engine**, and turn on **Generate Intermediate Frames**. Start with **2×**. GlassPlayer inserts one frame between each pair of original frames, bringing a 24 fps film to 48 fps at normal speed without changing its running time or audio pitch.
+
+| Engine | Recommended hardware | Fixed multipliers | Availability |
+| --- | --- | --- | --- |
+| **NVIDIA VFG** | GeForce RTX 40 or 50 series | 2×–8× | Download on first use |
+| **RIFE · Beta** | A dedicated GPU with Vulkan support, such as a GeForce RTX 20 or 30 series, AMD Radeon RX, or Intel Arc | 2×, 3×, 4× | RIFE 4.22 Lite included |
+| **CPU MVTools** | Integrated graphics or a busy GPU. A CPU with at least six cores is recommended | 2×, 3×, 4× | MVTools 29 included |
+
+![GlassPlayer 1.1.0 with CPU MVTools set to Balanced on the right. The info card on the left shows 24 fps input and 48 fps output.](docs/images/interpolation.webp)
+
+**Choosing a quality preset.** RIFE uses a neural network to predict intermediate frames. MVTools uses the CPU to estimate how far objects move between frames and in which direction. Both offer three presets that limit the resolution used to generate intermediate frames. Original frames retain their native resolution. GlassPlayer remembers the multiplier for each engine and saves separate quality presets for RIFE and MVTools.
+
+| Preset | Long-edge limit | When to use it |
+| --- | ---: | --- |
+| Performance | 960 px | If 4K playback or higher multipliers cause stuttering |
+| **Balanced (default)** | **1280 px** | Everyday viewing. Start at 2× |
+| High Quality | 1920 px | For fine text and edge detail. Try 2× first |
+
+Both engines compare adjacent source frames to preserve stationary lettering and high-contrast edges. This reduces flicker in burned-in subtitles over moving backgrounds. Fast motion, occlusion, and scene changes can still produce artifacts.
+
+> **If playback stutters**, press **I** to check **Current Frame Rate** and **Dropped Frames**. If the drop count keeps rising, try 2× first, then lower the quality preset or temporarily disable VSR and RTX Video HDR. RIFE is in beta. If stuttering persists, switch engines or turn off interpolation.
 
 <details>
-<summary><strong>Download VFG on demand and configure when interpolation is applied</strong></summary>
+<summary><strong>Automatic multipliers, playback conditions, and 4K at higher speeds</strong></summary>
 
-1. Under **NVIDIA VFG Frame Interpolation**, click **Download**, review the [license terms](licenses/NVIDIA-VFG.txt), and select **Agree and Enable**. GlassPlayer downloads about **179.1 MiB** from NVIDIA’s official distribution source and verifies each file’s SHA-256 checksum. The installed components take up about **204 MiB**. Keep **500 MiB** of temporary disk space available.
-2. By default, GlassPlayer applies 2× interpolation to videos up to 4K whose frame rate is no higher than half the display’s refresh rate. You can set your own frame rate and resolution limits, or let GlassPlayer choose the highest available integer multiplier based on the full or half refresh rate, up to 8×. On displays below 100 Hz, the half-refresh-rate option uses the full refresh rate instead.
-3. During playback, check for **Interpolating** or look for the reason interpolation was skipped. Loading the model for the first time or performing an exact seek may cause a brief pause. Lower the multiplier if you notice dropped frames.
+- Interpolation is off by default. When first enabled, it applies 2× interpolation to videos up to 4K with a frame rate no higher than half the display refresh rate. You can change both limits in Settings. If a video falls outside those limits, the panel shows why interpolation was skipped.
+- **Target Multiplier** lets you choose a fixed multiplier or let GlassPlayer select a whole-number multiplier based on the full or half refresh rate, up to the engine’s limit. On displays below 100 Hz, the half-refresh option uses the full refresh rate.
+- In automatic mode, RIFE can generate fewer frames under heavy load. VFG enables **Adaptive Interpolation for Faster 4K Playback** by default. At speeds above 1×, it adjusts the number of generated frames to target about 75 fps while prioritizing original frames.
+- With both VSR and RTX Video HDR enabled, fixed 3× and 4× RIFE interpolation cap VSR upscaling at 2880 × 1620 and 2560 × 1440 respectively. Native 4K video retains its original resolution.
 
-The components are stored in `Components\VFG-1.3.1` under the installation folder, so you don’t need to download them again when you re-enable VFG. Python, PyTorch, and the CUDA Toolkit are not required. Standard playback, VSR, and RTX Video HDR do not trigger this download.
+</details>
+
+<details>
+<summary><strong>Download NVIDIA VFG on demand</strong></summary>
+
+Select **NVIDIA VFG**, click **Download Components**, review the [license terms](licenses/NVIDIA-VFG.txt), and select **Agree and Enable**. GlassPlayer downloads about **179.1 MiB** from NVIDIA’s official distribution source and verifies each file’s SHA-256 checksum. The installed components take up about **204 MiB**. Keep **500 MiB** of temporary disk space available.
+
+The components are stored in `Components\VFG-1.3.1` under the installation folder, so you don’t need to download them again when you re-enable VFG. Python, PyTorch, and the CUDA Toolkit are not required. Standard playback, RIFE, MVTools, VSR, and RTX Video HDR do not trigger this download.
 
 </details>
 
@@ -145,7 +179,8 @@ The components are stored in `Components\VFG-1.3.1` under the installation folde
 | --- | --- |
 | Open video / Open Settings | `Ctrl + O` / `Ctrl + ,` |
 | Play or pause / Stop / Mute | `Space` / `S` / `M` |
-| Seek backward or forward / Adjust volume | `←` `→` / `↑` `↓` |
+| Seek backward or forward (5 seconds by default) / Adjust volume (up to 200%) | `←` `→` / `↑` `↓` |
+| Longer jump backward or forward (30 seconds by default) | `Ctrl + ←` / `Ctrl + →` |
 | Temporarily switch between fast and exact seeking | Hold `Shift` and click the seek bar or press `←` or `→` |
 | Previous / Next | `Page Up` / `Page Down` |
 | Previous frame / Next frame | `,` / `.` |
@@ -171,9 +206,41 @@ The components are stored in `Components\VFG-1.3.1` under the installation folde
 - [GlassPulse](https://github.com/Evelynn226/GlassPulse) — Performance monitoring overlay
 - [GlassNote](https://github.com/Evelynn226/GlassNote) — Text and code editor
 
+## 😊 Glass Series Q&A
+
+<details>
+<summary>📌 Why did you start Glass?</summary>
+
+> I care a lot about visual design, and I spent years using a Mac. As AI tools evolved, I gradually moved to Windows. I’d grown used to Apple’s clean, elegant design, and it was hard to find Windows apps that felt right to me. So I decided to build the apps I wanted to use.
+>
+> Special thanks to [RustyFiles](https://github.com/gelenmedya/rustyfiles) for inspiring this project.
+
+</details>
+
+<details>
+<summary>📌 Will Glass come to other platforms?</summary>
+
+> I started these projects to meet my own needs, so I’m not planning to spend extra time on ports or cross-platform compatibility testing for now. I develop and test all the apps on my own setup, with the latest Windows 11 release, an NVIDIA RTX 40-series GPU, and a 4K 160 Hz HDR display.
+
+</details>
+
+<details>
+<summary>📌 What tools do you use?</summary>
+
+> I draw the prototypes for every app myself. For development, I use two leading commercial AI models from O and A, drawing on each model’s strengths to write and refine the code.
+
+</details>
+
+<details>
+<summary>📌 What’s next?</summary>
+
+> I’ve switched over to Glass apps on my own PC. Once I’ve fixed a few remaining bugs, I plan to focus on maintenance. I’ll save major updates for features that really earn their place. If you have a suggestion, please open an issue. I may also add entirely new apps to the Glass series in the future.
+
+</details>
+
 ## Building from Source
 
-You’ll need Windows x64, the stable Rust toolchain for MSVC, Visual Studio C++ Build Tools, the Windows SDK, PowerShell, curl, and a version of tar with 7z support. The first build requires an internet connection to download dependencies, including pinned versions of rf-gpui, rf-glass, libmpv, and VapourSynth. The build script verifies the downloaded binary archives.
+You’ll need Windows x64, the stable Rust toolchain for MSVC, Visual Studio C++ Build Tools, the Windows SDK, PowerShell, curl, and a version of tar with 7z support. The first build requires an internet connection to download dependencies, including pinned versions of rf-gpui, rf-glass, libmpv, VapourSynth, the RIFE plugin and model, and the MVTools plugin. The build script verifies the downloaded binary archives.
 
 ```powershell
 .\tools\build.ps1
@@ -198,4 +265,4 @@ The repository includes the PTX needed for CUDA color conversion. NVRTC 12.8 and
 
 [Project Home](https://github.com/Evelynn226/GlassPlayer) · [Third-Party Components and Licenses](THIRD-PARTY.md) · [rf-gpui License](licenses/rf-gpui-Apache.txt) · [rf-glass License](licenses/rf-glass-MIT.txt)
 
-<sub>The screenshots show GlassPlayer 0.3.0 running with original lake-scene footage and SDR output. A background was added to the main screenshot, and the video info card is shown as a cropped screenshot. The actual glass effect varies with your desktop and settings. These screenshots are intended to showcase the interface only.</sub>
+<sub>The frame interpolation screenshot shows GlassPlayer 1.1.0. The other screenshots show version 0.3.0. All use original lake-scene footage and SDR output. A background was added to the main screenshot, and the video info card is shown as a cropped screenshot. The actual glass effect varies with your desktop and settings. These screenshots are intended to showcase the interface only.</sub>

@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+#![recursion_limit = "256"] // serde_json expands the complete default preferences map.
 use anyhow::Result;
 use gpui::{
     App, Bounds, Context, Div, ExternalPaths, FocusHandle, ImageFrame, KeyDownEvent, MouseButton,
@@ -110,6 +111,8 @@ struct Media {
     subtitles: Vec<String>,
     restore_tracks: Vec<(String, String)>,
     refine: bool,
+    scrubbing: bool,
+    resume_after_scrub: bool,
 }
 #[derive(Default)]
 struct Browser {
@@ -126,6 +129,8 @@ struct Browser {
 #[derive(Default)]
 struct System {
     fonts: Vec<String>,
+    font_name: String,
+    face: Option<gpui::Font>,
     installed: bool,
     download: Option<vfg::Download>,
     percent: u64,
@@ -239,7 +244,17 @@ fn run(dir: PathBuf) -> Result<()> {
     };
     let mut lib = Library::new(file, state, !lock.secondary);
     let installed = vfg::installed(&dir);
-    if !installed {
+    if lib.state["session"]["prefs"]["interpolator"].is_null()
+        && lib.prefs["vfg"] == true
+        && installed
+    {
+        lib.prefs["interpolator"] = json!("vfg");
+    }
+    lib.prefs["multiple"] = json!(vfg::factor(&lib.prefs));
+    for key in ["rifeQuality", "mvtoolsQuality"] {
+        lib.prefs[key] = json!(vfg::quality_cap(&lib.prefs[key]));
+    }
+    if !installed && lib.prefs["interpolator"] == "vfg" {
         lib.prefs["vfg"] = json!(false)
     }
     let log = if test.is_some() {
@@ -255,7 +270,11 @@ fn run(dir: PathBuf) -> Result<()> {
         menu: shell::has_menu(&dir),
         ..Default::default()
     };
-    gpui_platform::application().run(move |cx: &mut App| {
+    gpui::Application::with_platform(std::rc::Rc::new(
+        gpui_platform_windows::WindowsPlatform::new(false)?,
+    ))
+    .run(move |cx: &mut App| {
+        cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
         let bounds = Bounds::centered(None, size(px(1120.), px(756.)), cx);
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -265,7 +284,7 @@ fn run(dir: PathBuf) -> Result<()> {
             ..Default::default()
         };
         cx.open_window(opts, move |w, cx| {
-            w.set_window_title("GlassPlayer 1.0.0");
+            w.set_window_title("GlassPlayer 1.1.0");
             let RawWindowHandle::Win32(handle) =
                 HasWindowHandle::window_handle(&*w).unwrap().as_raw()
             else {
@@ -277,7 +296,7 @@ fn run(dir: PathBuf) -> Result<()> {
             unsafe {
                 let module =
                     windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null());
-                let icon = LoadIconW(module, 1usize as *const u16);
+                let icon = LoadIconW(module, std::ptr::without_provenance(1));
                 if !icon.is_null() {
                     SendMessageW(hwnd as _, WM_SETICON, ICON_BIG as _, icon as _);
                     SendMessageW(hwnd as _, WM_SETICON, ICON_SMALL as _, icon as _);
@@ -368,7 +387,7 @@ fn run(dir: PathBuf) -> Result<()> {
                     } else {
                         a.ui.popup = None;
                         a.ui.drag = None;
-                        a.ui.seek = None;
+                        a.end_scrub(false);
                         a.ui.top = false;
                         a.ui.tip_since = None;
                         a.ui.tip_show = false

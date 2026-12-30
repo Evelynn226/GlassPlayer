@@ -1,5 +1,5 @@
-﻿#define Version "1.0.0"
-#define Payload "..\target\installer-1.0.0\"
+﻿#define Version "1.1.0"
+#define Payload "..\target\installer-1.1.0\"
 [Setup]
 AppId={{4B6D1C2A-CAD3-438D-AB9B-91CBDBE66718}
 AppName=GlassPlayer
@@ -35,7 +35,7 @@ Name: "zhcn"; MessagesFile: "ChineseSimplified.isl"
 
 [Messages]
 WelcomeLabel1=欢迎安装 GlassPlayer
-WelcomeLabel2=此向导将为当前账户安装 GlassPlayer {#Version}。%n%n下一步可以选择安装路径。NVIDIA 插帧组件为可选下载，安装时无需联网。%n%n升级前请关闭播放器。选用原目录可覆盖 0.4.x、清理旧界面组件，保留设置、播放列表、历史和已下载的插帧组件。
+WelcomeLabel2=此向导将为当前账户安装 GlassPlayer {#Version}。%n%n下一步可以选择安装路径。内含 CPU MVTools 和 RIFE 测试版，NVIDIA VFG 组件可选下载，安装时无需联网。%n%n升级前请关闭播放器。选用原目录可覆盖旧版本、清理 0.4.x 旧界面组件，保留设置、播放列表、历史和已下载的插帧组件。
 SelectDirDesc=选择 GlassPlayer 的安装位置
 SelectDirBrowseLabel=覆盖升级请保留原安装目录。另选位置不会清理原目录，已下载的插帧组件也不会随之移动。
 
@@ -43,6 +43,10 @@ SelectDirBrowseLabel=覆盖升级请保留原安装目录。另选位置不会�
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "快捷方式"; Flags: unchecked
 
 [Files]
+Source: "{#Payload}Components\mvtools-29\mvtools.dll"; DestDir: "{app}\Components\mvtools-29"; Flags: ignoreversion
+Source: "{#Payload}licenses\MVTools-GPL.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "{#Payload}Components\rife-v4.22-lite\*"; DestDir: "{app}\Components\rife-v4.22-lite"; Flags: ignoreversion
+Source: "{#Payload}licenses\RIFE.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "{#Payload}GlassPlayer.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Payload}GlassThumb.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Payload}GlassVFG.dll"; DestDir: "{app}"; Flags: ignoreversion
@@ -95,7 +99,7 @@ begin
             FileExists(ExpandConstant('{app}\libmpv-2.dll'));
   Profile := ExpandConstant('{localappdata}\GlassPlayer\');
   Config := Profile + 'settings.json';
-  Backup := Profile + 'settings.before-1.0.0.json';
+  Backup := Profile + 'settings.before-1.1.0.json';
   if FileExists(Config) and not FileExists(Backup) then
     if not CopyFile(Config, Backup, True) then
       Result := '无法备份播放器配置文件，请确认当前用户可写入 ' + Profile;

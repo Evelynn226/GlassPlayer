@@ -12,14 +12,15 @@ archive.parent.mkdir(exist_ok=True)
 names = set("""
 .gitignore Cargo.toml Cargo.lock build.rs THIRD-PARTY.md
 thumb/Cargo.toml thumb/Cargo.lock thumb/src/lib.rs
-native/convert.cu native/convert.ptx native/vfg.cpp native/VSScript4.h native/VapourSynth4.h
+native/player.manifest native/convert.cu native/convert.ptx native/vfg.cpp native/VSScript4.h native/VapourSynth4.h
 assets/app.ico assets/app.png assets/GlassPlayer.jpg assets/player.svg assets/sprites.z assets/icons.json
 installer/ChineseSimplified.isl installer/GlassPlayer.iss
-licenses/mpv-Copyright.txt licenses/mpv-GPL.txt licenses/NVIDIA-VFG.txt
+licenses/MVTools-GPL.txt licenses/RIFE.txt licenses/mpv-Copyright.txt licenses/mpv-GPL.txt licenses/NVIDIA-VFG.txt
 licenses/rf-glass-MIT.txt licenses/rf-gpui-Apache.txt licenses/VapourSynth-LGPL.txt
 tools/build.ps1 tools/pack.py tools/ptx.py tools/icon.py tools/sprites.py
 tools/source.py tools/thumb_test.py tools/shell_test.py
 docs/images/playback.webp docs/images/info.webp docs/images/appearance.webp docs/images/playlist.webp
+docs/images/interpolation.webp
 """.split())
 names.update("src/" + f.name for f in (root / "src").glob("*.rs") if f.name != "overlays.rs")
 with ZipFile(archive, "w", ZIP_DEFLATED, compresslevel=9) as z:

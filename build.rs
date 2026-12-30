@@ -4,6 +4,8 @@ fn main() {
     println!("cargo:rerun-if-changed=native");
     winresource::WindowsResource::new()
         .set_icon("assets/app.ico")
+        // RIFE checks model paths with a narrow stream before its wide Win32 load.
+        .set_manifest_file("native/player.manifest")
         .set("FileDescription", "GlassPlayer")
         .set("ProductName", "GlassPlayer")
         .set("ProductVersion", env!("CARGO_PKG_VERSION"))

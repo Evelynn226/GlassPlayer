@@ -112,11 +112,19 @@ pub fn restore(hwnd: isize, w: &mut Window, v: &Value, secondary: bool) {
         let ah = (r.bottom - r.top) as f32 / dpi;
         let width = (v["width"].as_f64().unwrap_or(1120.) as f32).clamp(680., aw.max(680.));
         let height = (v["height"].as_f64().unwrap_or(756.) as f32).clamp(450., ah.max(450.));
-        w.resize(size(px(width), px(height)));
+        // GPUI queues Window::resize asynchronously. Restore the actual HWND in
+        // one call so the initial focus callback cannot persist the default size.
         let mut rect = Default::default();
-        GetWindowRect(hw, &mut rect);
-        let right = (r.right - rect.right + rect.left).max(r.left);
-        let bottom = (r.bottom - rect.bottom + rect.top).max(r.top);
+        let mut client = Default::default();
+        if GetWindowRect(hw, &mut rect) == 0 || GetClientRect(hw, &mut client) == 0 {
+            return;
+        }
+        let width = ((width * dpi).round() as i32 + rect.right - rect.left - client.right)
+            .min(r.right - r.left);
+        let height = ((height * dpi).round() as i32 + rect.bottom - rect.top - client.bottom)
+            .min(r.bottom - r.top);
+        let right = (r.right - width).max(r.left);
+        let bottom = (r.bottom - height).max(r.top);
         let (x, y) = if old.is_some() {
             let px = |k| (num(v, k) * dpi as f64).round() as i32;
             (
@@ -133,9 +141,9 @@ pub fn restore(hwnd: isize, w: &mut Window, v: &Value, secondary: bool) {
             std::ptr::null_mut(),
             x,
             y,
-            0,
-            0,
-            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            width,
+            height,
+            SWP_NOZORDER | SWP_NOACTIVATE,
         );
         if v["maximized"] == true && !secondary {
             w.zoom_window()

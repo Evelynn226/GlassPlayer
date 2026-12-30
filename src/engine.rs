@@ -99,7 +99,7 @@ impl Player {
         self.samples = Default::default();
         self.ui.info_scroll = 0.;
         self.ui.note = None;
-        w.set_window_title(&format!("{} · GlassPlayer 1.0.0", name(&file)));
+        w.set_window_title(&format!("{} · GlassPlayer 1.1.0", name(&file)));
         self.send(json!({"op":"play","value":file,"start":pos,"paused":paused}));
         if start.is_none() && pos > 0. {
             self.toast(format!("从 {} 继续播放", clock(pos)))
@@ -114,7 +114,7 @@ impl Player {
         if self.ui.full {
             w.toggle_fullscreen()
         }
-        w.set_window_title("GlassPlayer 1.0.0");
+        w.set_window_title("GlassPlayer 1.1.0");
         self.save("")
     }
     pub fn skip(&mut self, d: isize, auto: bool, w: &mut Window) {
@@ -163,7 +163,12 @@ impl Player {
         self.ticket += 1;
         m.waiting = Some((self.ticket, Instant::now()));
         let value = if rel { delta } else { m.pos };
-        self.send(json!({"op":if rel{"jump"}else{"seek"},"value":value,"ticket":self.ticket,"mode":if fast{"fast"}else{"exact"}}))
+        let preview = m.scrubbing;
+        let resume = !preview && std::mem::take(&mut m.resume_after_scrub);
+        self.send(json!({"op":if rel{"jump"}else{"seek"},"value":value,"ticket":self.ticket,"mode":if fast{"fast"}else{"exact"},"preview":preview}));
+        if resume {
+            self.send(json!({"op":"scrubPause","value":false}));
+        }
     }
     fn seek_done(&mut self) {
         self.media.waiting = None;
@@ -298,7 +303,7 @@ impl Player {
             self.last_info = Instant::now()
         }
         let m = &mut self.media;
-        if m.waiting.is_some() {
+        if m.waiting.is_some() || m.scrubbing {
             return false;
         }
         if m.tick == v && m.paused {
@@ -325,6 +330,16 @@ impl Player {
     }
     fn clock_event(&mut self) -> bool {
         let mut redraw = self.poll_files();
+        // Remember a move/resize even when paused, or when the next operation
+        // is maximizing. Never record temporary fullscreen or minimized bounds.
+        if self.lib.primary && !self.ui.full && !self.closing {
+            let mut next = self.lib.state["window"].clone();
+            placement::capture(self.hwnd, &mut next);
+            if next != self.lib.state["window"] {
+                self.lib.state["window"] = next;
+                self.dirty = true;
+            }
+        }
         if self.ui.full
             && !self.ui.visible()
             && self
@@ -368,6 +383,27 @@ impl Player {
         {
             self.ui.note = None;
             redraw = true
+        }
+        if self.ui.borderless
+            && self.ui.drag.is_none()
+            && self.ui.popup.is_none()
+            && (self.ui.wake.is_some() || self.ui.top)
+        {
+            let outside = unsafe {
+                let mut pt = Default::default();
+                let mut r = Default::default();
+                GetCursorPos(&mut pt) != 0
+                    && GetWindowRect(self.hwnd as _, &mut r) != 0
+                    && (pt.x < r.left || pt.x >= r.right || pt.y < r.top || pt.y >= r.bottom)
+            };
+            if outside || self.ui.wake.is_none_or(|t| t.elapsed().as_secs_f32() > 2.) {
+                self.ui.wake = None;
+                self.ui.top = false;
+                self.ui.tip_show = false;
+                self.ui.tip_since = None;
+                self.ui.hover.clear();
+                redraw = true;
+            }
         }
         if self.ui.wake.is_some_and(|t| t.elapsed().as_secs_f32() > 2.)
             && self.ui.panel.is_empty()
@@ -585,9 +621,11 @@ impl Player {
                     "vfgDone" => {
                         self.sys.download = None;
                         self.sys.installed = v["ok"] == true;
-                        if self.sys.installed {
+                        if self.sys.installed && self.lib.prefs["interpolator"] == "vfg" {
                             self.change("vfg", json!(true), w);
                             self.toast("VFG 已安装并开启")
+                        } else if self.sys.installed {
+                            self.toast("VFG 已安装")
                         } else {
                             self.toast(field(&v, "text"))
                         }
@@ -604,7 +642,13 @@ impl Player {
                             && self.lib.prefs["vfg"] == true
                         {
                             self.change("vfg", json!(false), w);
-                            self.toast("VFG 启动失败，已恢复普通播放")
+                            self.toast(if self.lib.prefs["interpolator"] == "mvtools" {
+                                "MVTools 启动失败，已恢复普通播放"
+                            } else if self.lib.prefs["interpolator"] == "rife" {
+                                "RIFE 启动失败，已恢复普通播放"
+                            } else {
+                                "VFG 启动失败，已恢复普通播放"
+                            })
                         } else if self.sys.warning != text {
                             self.toast(&text)
                         }

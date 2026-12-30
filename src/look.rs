@@ -38,6 +38,34 @@ pub fn fonts() -> BTreeSet<String> {
     out
 }
 
+// GDI exposes separate face names, while DirectWrite groups weights in a family.
+pub fn resolve(name: &str, cx: &gpui::App) -> gpui::Font {
+    use gpui::{FontWeight, font};
+    for (suffix, weight) in [
+        (" UltraLight", 200.),
+        (" Ultralight", 200.),
+        (" Light", 300.),
+        (" Thin", 100.),
+        (" Regular", 400.),
+        (" Medium", 500.),
+        (" Semibold", 600.),
+        (" SemiBold", 600.),
+        (" Bold", 700.),
+        (" Black", 900.),
+    ] {
+        if let Some(base) = name.strip_suffix(suffix) {
+            let mut f = font(base.to_owned());
+            f.weight = FontWeight(weight);
+            let t = cx.text_system();
+            if t.get_font_for_id(t.resolve_font(&f))
+                .is_some_and(|resolved| resolved.family == f.family)
+            {
+                return f;
+            }
+        }
+    }
+    font(name.to_string())
+}
 pub fn cloak(hwnd: isize, hidden: bool) -> bool {
     use windows_sys::Win32::Graphics::Dwm::{
         DWMWA_CLOAK, DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute,
@@ -77,7 +105,7 @@ pub fn look(hwnd: isize, v: &Value, maximized: bool) {
         )
     };
     dwm(20, dark as i32);
-    dwm(33, 2);
+
     if v["glass"] == false {
         rf_glass::detach(hwnd);
         return;

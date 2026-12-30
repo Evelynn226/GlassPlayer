@@ -1,6 +1,21 @@
 use super::*;
-pub fn choices(k: &str) -> Vec<(Value, String)> {
+pub fn choices(k: &str, engine: &str) -> Vec<(Value, String)> {
     let items: &[(&str, &str)] = match k {
+        "interpolator" => {
+            if vfg::preferred() == "vfg" {
+                &[
+                    ("vfg", "NVIDIA VFG · 推荐"),
+                    ("rife", "RIFE · 测试版"),
+                    ("mvtools", "CPU · MVTools"),
+                ]
+            } else {
+                &[
+                    ("rife", "RIFE · 测试版"),
+                    ("mvtools", "CPU · MVTools"),
+                    ("vfg", "NVIDIA VFG"),
+                ]
+            }
+        }
         "startupPanel" => &[("queue", "播放列表"), ("history", "播放历史")],
         "fixedTop" => &[("false", "悬浮隐藏"), ("true", "固定显示")],
         "externalOpen" => &[("new", "新窗口"), ("current", "当前窗口")],
@@ -18,6 +33,11 @@ pub fn choices(k: &str) -> Vec<(Value, String)> {
             ("auto", "进度条快 · 按键精确"),
             ("fast", "快速 · 关键帧"),
             ("exact", "精确 · 指定时间"),
+        ],
+        "rifeQuality" | "mvtoolsQuality" => &[
+            ("960", "性能 · 960 px"),
+            ("1280", "均衡 · 1280 px"),
+            ("1920", "高质量 · 1920 px"),
         ],
         "fpsLimit" => &[
             ("-1", "≤ 屏幕刷新率的一半"),
@@ -48,6 +68,9 @@ pub fn choices(k: &str) -> Vec<(Value, String)> {
     };
     items
         .iter()
+        .filter(|(v, _)| {
+            k != "multiple" || v.parse::<i64>().is_ok_and(|n| n <= vfg::max_factor(engine))
+        })
         .map(|(v, t)| (serde_json::from_str(v).unwrap_or(json!(v)), t.to_string()))
         .collect()
 }
@@ -88,17 +111,44 @@ impl Player {
             let size = if kind == "title" { 40. } else { row };
             let ctrl = (w * 0.54).min(213.);
             let dx = x + w - ctrl;
+            if kind == "engineGuide" {
+                let font = fs - 1.;
+                let col = font * 5.7;
+                let h = font + 9.;
+                let narrow = w - col < 19.5 * font;
+                for (id, name, first, second) in [
+                    ("vfg", "VFG", "NVIDIA RTX", "40 / 50 系列优先"),
+                    ("rife", "RIFE", "Vulkan 独显", "如 RTX 20/30、RX、Arc"),
+                    ("mvtools", "MVTools", "核显或显卡繁忙", "建议 6 核以上 CPU"),
+                ] {
+                    let selected = p["interpolator"] == id;
+                    b.text(
+                        [x, y, col, h],
+                        name,
+                        font,
+                        if selected { b.accent } else { b.fg },
+                        -1,
+                        true,
+                    );
+                    let separator = if narrow {
+                        "\n"
+                    } else if id == "vfg" {
+                        " "
+                    } else {
+                        "，"
+                    };
+                    for line in format!("{first}{separator}{second}").lines() {
+                        b.text([x + col, y, w - col, h], line, font, b.soft, -1, false);
+                        y += h;
+                    }
+                }
+                y += 5.;
+                return;
+            }
             if kind == "note" {
                 let max = (w / (fs - 1.)) as usize;
-                for line in label.chars().collect::<Vec<_>>().chunks(max.max(1)) {
-                    b.text(
-                        [x, y, w, fs + 7.],
-                        line.iter().collect::<String>(),
-                        fs - 1.,
-                        b.soft,
-                        -1,
-                        false,
-                    );
+                for line in note_lines(label, max.max(1)) {
+                    b.text([x, y, w, fs + 7.], line, fs - 1., b.soft, -1, false);
                     y += fs + 7.;
                 }
                 y += 6.;
@@ -176,7 +226,7 @@ impl Player {
                     } else if k == "fast" {
                         format!("{}×", num(p, k))
                     } else {
-                        choices(k)
+                        choices(k, field(p, "interpolator"))
                             .into_iter()
                             .find(|(v, _)| *v == p[k])
                             .map(|(_, label)| label)
@@ -244,6 +294,12 @@ impl Player {
                     ("title", "外观", ""),
                     ("choice", "启动时显示", "startupPanel"),
                     ("choice", "顶部工具栏", "fixedTop"),
+                    ("toggle", "无边框模式", "borderless"),
+                    (
+                        "note",
+                        "移出窗口或静止 2 秒后隐藏工具栏。\n移动鼠标即可唤回。",
+                        ""
+                    ),
                     ("toggle", "深色模式", "dark"),
                     ("choice", "界面字体", "font"),
                     ("slider", "文字大小", "size"),
@@ -276,9 +332,11 @@ impl Player {
                     ("choice", "定位方式", "seekMode"),
                     ("edit", "← 后退（秒）", "backward"),
                     ("edit", "→ 前进（秒）", "forward"),
+                    ("edit", "Ctrl + ←（秒）", "ctrlBackward"),
+                    ("edit", "Ctrl + →（秒）", "ctrlForward"),
                     (
                         "note",
-                        "点击秒数输入 1 到 600，回车确认。按住 Shift 可临时切换关键帧和精确定位。",
+                        "可输入 1 到 600 秒，回车确认。\n按住 Shift 临时切换关键帧和精确定位。",
                         ""
                     )
                 );
@@ -293,11 +351,27 @@ impl Player {
                         "RTX HDR 仅转换 SDR 片源。VSR 最高放大至 4K，已达 4K 时跳过。",
                         ""
                     ),
-                    ("title", "NVIDIA VFG 插帧", ""),
+                    ("title", "帧生成 · 选用建议", ""),
+                    ("engineGuide", "", ""),
+                    ("choice", "插帧引擎", "interpolator"),
                     ("toggle", "生成中间帧", "vfg"),
                     ("note", &self.vfg_state(), "")
                 );
-                if sys.download.is_some() {
+                if p["interpolator"] == "rife" {
+                    draw("choice", "RIFE 画质", "rifeQuality");
+                    draw(
+                        "note",
+                        "画质限制补帧计算的长边，原帧保持原分辨率。高质量建议搭配 2×。\nRIFE 测试版需 Vulkan。卡顿时请降低画质或关闭插帧。\n同开 RTX HDR 时，固定 3× 和 4× 的 VSR 放大上限分别为 1620p 和 1440p。",
+                        "",
+                    )
+                } else if p["interpolator"] == "mvtools" {
+                    draw("choice", "CPU 画质", "mvtoolsQuality");
+                    draw(
+                        "note",
+                        "只调整补帧计算分辨率，原帧保留原画质。建议从均衡 2× 开始，卡顿时切换到性能档。",
+                        "",
+                    );
+                } else if sys.download.is_some() {
                     draw("button", "取消下载", "cancelDownload")
                 } else if !sys.installed {
                     draw("button", "下载组件", "download");
@@ -306,14 +380,18 @@ impl Player {
                 rows!(
                     ("choice", "帧率条件", "fpsLimit"),
                     ("choice", "分辨率条件", "resLimit"),
-                    ("choice", "目标倍率", "multiple"),
-                    ("toggle", "4K 倍速自适应插帧", "adaptiveVfg"),
-                    (
-                        "note",
-                        "加速播放 4K 视频时，按约 75 fps 的输出目标调整补帧数量，优先保留原始帧。",
-                        ""
-                    )
+                    ("choice", "目标倍率", "multiple")
                 );
+                if p["interpolator"] == "vfg" {
+                    rows!(
+                        ("toggle", "4K 倍速自适应插帧", "adaptiveVfg"),
+                        (
+                            "note",
+                            "加速播放 4K 视频时，按约 75 fps 的输出目标调整补帧数量，优先保留原始帧。",
+                            ""
+                        )
+                    );
+                }
                 if !sys.warning.is_empty() {
                     draw("note", &sys.warning, "")
                 }
@@ -349,7 +427,7 @@ impl Player {
                     ("toggle", "视频缩略图", "thumb"),
                     ("note", "默认播放器由你在 Windows 设置中选择。", ""),
                     ("button", "撤销系统集成", "unregister"),
-                    ("title", "GlassPlayer  1.0.0", ""),
+                    ("title", "GlassPlayer  1.1.0", ""),
                     ("toggle", "启动时自动检查更新", "autoUpdate"),
                     (
                         "note",
@@ -376,5 +454,78 @@ impl Player {
             }
         }
         y + 8.
+    }
+}
+
+// Keep Latin hotkeys and numbers together, including on narrow panels.
+fn note_lines(label: &str, limit: usize) -> Vec<String> {
+    let mut lines = vec![];
+    for part in label.lines() {
+        let mut chars = part.chars().collect::<Vec<_>>();
+        while !chars.is_empty() {
+            let mut end = limit.min(chars.len());
+            if end < chars.len() {
+                if chars[end].is_ascii_alphanumeric() {
+                    while end > 0 && chars[end - 1].is_ascii_alphanumeric() {
+                        end -= 1;
+                    }
+                    if end == 0 {
+                        end = limit;
+                    }
+                } else if end > 1 && "。，、！）".contains(chars[end]) {
+                    end -= 1;
+                }
+            }
+            let row = chars.drain(..end).collect::<String>();
+            if !row.trim().is_empty() {
+                lines.push(row.trim().to_owned())
+            }
+        }
+    }
+    lines
+}
+
+#[test]
+fn quality_choices_and_legacy_default() {
+    assert_eq!(
+        choices("rifeQuality", "rife"),
+        choices("mvtoolsQuality", "mvtools")
+    );
+    let values: Vec<_> = choices("rifeQuality", "rife")
+        .into_iter()
+        .map(|(v, _)| v)
+        .collect();
+    assert_eq!(values, [json!(960), json!(1280), json!(1920)]);
+    for value in values {
+        assert_eq!(vfg::quality_cap(&value), value.as_i64().unwrap());
+    }
+    for prefs in [
+        library::defaults(),
+        json!({}),
+        json!({"rifeQuality": 3840}),
+        json!({"rifeQuality": "bad"}),
+    ] {
+        assert_eq!(vfg::quality_cap(&prefs["rifeQuality"]), 1280);
+        assert_eq!(vfg::quality_cap(&prefs["mvtoolsQuality"]), 1280);
+    }
+    let mut prefs = json!({"rifeQuality":960,"mvtoolsQuality":1920,"multiple":4});
+    for (engine, cap) in [("mvtools", Some(1920)), ("rife", Some(960)), ("vfg", None)] {
+        prefs["interpolator"] = json!(engine);
+        assert_eq!(vfg::engine_quality(&prefs), cap);
+    }
+}
+#[test]
+fn interpolation_factors_match_engine_and_migrate_saved_values() {
+    for (engine, max) in [("mvtools", 4), ("rife", 4), ("vfg", 8)] {
+        let list: Vec<i64> = choices("multiple", engine)
+            .iter()
+            .map(|(v, _)| v.as_i64().unwrap())
+            .collect();
+        assert_eq!(list, [0, -1].into_iter().chain(2..=max).collect::<Vec<_>>());
+        for value in [0, -1, 1, 2, 3, 4, 5, 8] {
+            let selected = vfg::factor(&json!({"interpolator":engine,"multiple":value}));
+            assert!(list.contains(&selected));
+            assert_eq!(selected, if value == 1 { 2 } else { value.min(max) });
+        }
     }
 }
