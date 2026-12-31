@@ -30,6 +30,8 @@ pub mod event_loop {
         }
     }
 }
+#[macro_use]
+mod i18n;
 mod backdrop;
 #[allow(dead_code)]
 mod look;
@@ -47,6 +49,8 @@ use std::{
 };
 mod instance;
 mod legacy;
+mod mini;
+mod motion;
 mod picker;
 mod preview;
 mod render;
@@ -68,7 +72,6 @@ type Pic = Arc<RenderImage>;
 enum Msg {
     Scanned(u64, Result<Import>),
     Chosen(u64, Result<Vec<PathBuf>>),
-    Browsed(u64, Result<Value>),
     Send(Value),
     Open(Vec<PathBuf>),
     Backdrop(backdrop::Samples),
@@ -118,13 +121,8 @@ struct Media {
 struct Browser {
     serial: u64,
     jobs: HashMap<u64, ScanJob>,
-    reading: Option<Instant>,
     picker: Option<picker::Pending>,
     mode: String,
-    dir: Value,
-    request: u64,
-    selected: Vec<String>,
-    note: String,
 }
 #[derive(Default)]
 struct System {
@@ -170,11 +168,13 @@ struct Player {
     ticket: u64,
 }
 fn main() {
+    i18n::set("auto");
     if env::args_os()
         .nth(1)
         .is_some_and(|a| a == "--native-picker")
     {
         if let (Some(mode), Some(path)) = (env::args_os().nth(2), env::args_os().nth(3)) {
+            i18n::set(&env::args().nth(4).unwrap_or_default());
             let result = picker::select(&path.to_string_lossy(), &mode.to_string_lossy())
                 .map_err(|e| e.to_string());
             let _ = serde_json::to_writer(std::io::stdout().lock(), &result);
@@ -196,7 +196,14 @@ fn main() {
 }
 fn run(dir: PathBuf) -> Result<()> {
     match env::args_os().nth(1).as_deref().and_then(|a| a.to_str()) {
-        Some("--register-player") => return shell::install(&dir),
+        Some("--register-player") => {
+            let saved = env::var_os("LOCALAPPDATA")
+                .and_then(|d| fs::read(Path::new(&d).join("GlassPlayer/settings.json")).ok())
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                .unwrap_or_default();
+            i18n::set(field(&saved["session"]["prefs"], "language"));
+            return shell::install(&dir);
+        }
         Some("--uninstall-components") => {
             shell::unregister_owned(&dir)?;
             vfg::uninstall(&dir);
@@ -243,6 +250,7 @@ fn run(dir: PathBuf) -> Result<()> {
         return Ok(());
     };
     let mut lib = Library::new(file, state, !lock.secondary);
+    i18n::set(field(&lib.prefs, "language"));
     let installed = vfg::installed(&dir);
     if lib.state["session"]["prefs"]["interpolator"].is_null()
         && lib.prefs["vfg"] == true
@@ -318,7 +326,12 @@ fn run(dir: PathBuf) -> Result<()> {
                     std::ptr::null(),
                 ) as isize
             };
-            assert_ne!(video, 0, "无法创建视频子窗口");
+            assert_ne!(
+                video,
+                0,
+                "{}",
+                l!("Could not create the video window", "无法创建视频子窗口")
+            );
 
             rf_glass::set_opening(hwnd, true);
             look::look(hwnd, &lib.prefs, w.is_maximized());
@@ -381,6 +394,7 @@ fn run(dir: PathBuf) -> Result<()> {
                     false
                 });
                 cx.observe_window_activation(w, |a, w, cx| {
+                    a.ui.animated = motion::wanted();
                     if w.is_window_active() {
                         a.instance.focused();
                         a.save("focus")
@@ -409,8 +423,15 @@ fn run(dir: PathBuf) -> Result<()> {
                 me.config();
                 me.send(json!({"op":"volume","value":me.lib.prefs["volume"]}));
                 me.send(json!({"op":"speed","value":me.lib.prefs["speed"]}));
+                me.ui.animated = motion::wanted();
                 if paths.is_empty() {
-                    me.ui.panel = field(&me.lib.prefs, "startupPanel").into()
+                    me.ui.motion.start_splash(Instant::now());
+                    // With nothing to list, the start screen has one thing to do.
+                    let queue = me.lib.tabs.iter().any(|t| !t.items.is_empty());
+                    let view = field(&me.lib.prefs, "startupPanel");
+                    if queue || view != "queue" {
+                        me.ui.panel = view.into()
+                    }
                 } else {
                     me.scan(paths, false)
                 }

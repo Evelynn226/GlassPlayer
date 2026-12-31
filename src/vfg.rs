@@ -67,13 +67,23 @@ pub fn installed(dir: &Path) -> bool {
     })
 }
 pub fn validate(dir: &Path) -> Result<()> {
-    ensure!(bridge(dir), "插帧接口文件缺失或损坏，请重新安装播放器");
+    ensure!(
+        bridge(dir),
+        l!(
+            "Interpolation files are missing or damaged. Reinstall the player",
+            "插帧接口文件缺失或损坏，请重新安装播放器"
+        )
+    );
     let root = dir.join(REL);
     for p in PARTS.iter().filter(|p| p.name.ends_with(".dll")) {
         ensure!(
             digest(&root.join(p.name)).is_ok_and(|h| h == p.hash),
-            "VFG 文件缺失或损坏：{}",
-            p.name
+            "{}",
+            lf!(
+                "VFG file missing or damaged: {}",
+                "VFG 文件缺失或损坏：{}",
+                p.name
+            )
         );
     }
     Ok(())
@@ -81,33 +91,48 @@ pub fn validate(dir: &Path) -> Result<()> {
 fn unpack(part: &Part, bytes: &[u8]) -> Result<Vec<u8>> {
     ensure!(
         bytes.len() == part.packed,
-        "下载不完整，请检查网络是否支持分段下载"
+        l!(
+            "Incomplete download. Check that your network allows ranged downloads",
+            "下载不完整，请检查网络是否支持分段下载"
+        )
     );
     let data = miniz_oxide::inflate::decompress_to_vec_with_limit(bytes, part.size)
-        .map_err(|_| anyhow::anyhow!("无法解压 {}", part.name))?;
+        .map_err(|_| anyhow::anyhow!(lf!("Could not extract {}", "无法解压 {}", part.name)))?;
     ensure!(
         data.len() == part.size && format!("{:x}", Sha256::digest(&data)) == part.hash,
-        "{} 校验失败",
-        part.name
+        "{}",
+        lf!("{} failed verification", "{} 校验失败", part.name)
     );
     Ok(data)
 }
 fn fetch(dir: &Path, cancel: &AtomicBool, progress: impl Fn(u64, u64)) -> Result<()> {
-    ensure!(bridge(dir), "缺少原生接口文件，请修复安装");
+    ensure!(
+        bridge(dir),
+        l!(
+            "Native files are missing. Repair the installation",
+            "缺少原生接口文件，请修复安装"
+        )
+    );
     let dest = dir.join(REL);
     let parent = dest.parent().unwrap();
-    fs::create_dir_all(parent).context("无法写入程序目录，请选择当前账户可写的安装路径")?;
+    fs::create_dir_all(parent).context(l!(
+        "Can't write to the program folder. Install somewhere your account can write",
+        "无法写入程序目录，请选择当前账户可写的安装路径"
+    ))?;
     let tmp = tempfile::Builder::new()
         .prefix(".vfg-")
         .tempdir_in(parent)?;
     let total = PARTS.iter().map(|p| p.packed as u64).sum();
     let mut done = 0;
     let archive = tmp.path().join("part.bin");
-    let curl = PathBuf::from(std::env::var_os("SystemRoot").context("缺少 Windows 系统目录")?)
-        .join("System32/curl.exe");
+    let curl = PathBuf::from(std::env::var_os("SystemRoot").context(l!(
+        "Windows system folder not found",
+        "缺少 Windows 系统目录"
+    ))?)
+    .join("System32/curl.exe");
     for part in PARTS {
         if cancel.load(Ordering::Relaxed) {
-            bail!("已取消")
+            bail!(l!("Cancelled", "已取消"))
         }
         let mut child = Command::new(&curl)
             .args([
@@ -142,18 +167,25 @@ fn fetch(dir: &Path, cancel: &AtomicBool, progress: impl Fn(u64, u64)) -> Result
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .context("无法启动 Windows curl 下载组件")?;
+            .context(l!(
+                "Could not start Windows curl for the download",
+                "无法启动 Windows curl 下载组件"
+            ))?;
         loop {
             if cancel.load(Ordering::Relaxed) {
                 let _ = child.kill();
                 let _ = child.wait();
-                bail!("已取消")
+                bail!(l!("Cancelled", "已取消"))
             }
             if let Some(status) = child.try_wait()? {
                 ensure!(
                     status.success(),
-                    "NVIDIA 下载失败（curl {}），请检查网络和分段下载支持",
-                    status.code().unwrap_or(-1)
+                    "{}",
+                    lf!(
+                        "NVIDIA download failed (curl {}). Check your network and ranged download support",
+                        "NVIDIA 下载失败（curl {}），请检查网络和分段下载支持",
+                        status.code().unwrap_or(-1)
+                    )
                 );
                 break;
             }
@@ -172,15 +204,17 @@ fn fetch(dir: &Path, cancel: &AtomicBool, progress: impl Fn(u64, u64)) -> Result
         progress(done, total);
     }
     if cancel.load(Ordering::Relaxed) {
-        bail!("已取消")
+        bail!(l!("Cancelled", "已取消"))
     }
     if dest.exists() {
         // Repairs are restricted to known files. Preserve any unrelated files.
         for p in PARTS {
             let path = dest.join(p.name);
             if !path.exists() || digest(&path)? != p.hash {
-                fs::rename(tmp.path().join(p.name), path)
-                    .context("组件正在使用，请重启播放器后修复")?;
+                fs::rename(tmp.path().join(p.name), path).context(l!(
+                    "Components are in use. Restart the player, then repair",
+                    "组件正在使用，请重启播放器后修复"
+                ))?;
             }
         }
     } else {
@@ -265,15 +299,30 @@ pub fn prepare(dir: &Path, engine: &str) -> Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::System::LibraryLoader::*;
     if engine == "mvtools" {
-        ensure!(bridge(dir), "插帧接口损坏，请修复安装");
+        ensure!(
+            bridge(dir),
+            l!(
+                "Interpolation files are damaged. Repair the installation",
+                "插帧接口损坏，请修复安装"
+            )
+        );
         ensure!(
             digest(&dir.join("Components/mvtools-29/mvtools.dll")).is_ok_and(
                 |h| h == "8b012d77d0f897d4d586c81880749f81e11a2dbb6f3bd6b798d3ae15628340b3"
             ),
-            "MVTools 组件缺失或损坏，请修复安装"
+            l!(
+                "MVTools is missing or damaged. Repair the installation",
+                "MVTools 组件缺失或损坏，请修复安装"
+            )
         );
     } else if engine == "rife" {
-        ensure!(bridge(dir), "插帧接口损坏，请修复安装");
+        ensure!(
+            bridge(dir),
+            l!(
+                "Interpolation files are damaged. Repair the installation",
+                "插帧接口损坏，请修复安装"
+            )
+        );
         for (name, hash) in [
             (
                 "rife.dll",
@@ -290,7 +339,10 @@ pub fn prepare(dir: &Path, engine: &str) -> Result<()> {
         ] {
             ensure!(
                 digest(&dir.join("Components/rife-v4.22-lite").join(name)).is_ok_and(|v| v == hash),
-                "RIFE 组件缺失或损坏，请修复安装"
+                l!(
+                    "RIFE is missing or damaged. Repair the installation",
+                    "RIFE 组件缺失或损坏，请修复安装"
+                )
             );
         }
     } else {
@@ -308,7 +360,10 @@ pub fn prepare(dir: &Path, engine: &str) -> Result<()> {
         };
         ensure!(
             !module.is_null() && export(c"glassVfgBudget").is_some(),
-            "插帧接口版本不匹配，请修复安装"
+            l!(
+                "Interpolation version mismatch. Repair the installation",
+                "插帧接口版本不匹配，请修复安装"
+            )
         );
     }
     Ok(())

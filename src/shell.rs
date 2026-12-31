@@ -19,7 +19,10 @@ pub fn register(dir: &Path, on: bool) -> Result<()> {
     let root = RegKey::predef(HKEY_CURRENT_USER);
     let dll = dir.join("GlassThumb.dll");
     if on {
-        ensure!(dll.is_file(), "缺少 GlassThumb.dll");
+        ensure!(
+            dll.is_file(),
+            l!("GlassThumb.dll is missing", "缺少 GlassThumb.dll")
+        );
         let server = root
             .create_subkey(format!(r"{}\InprocServer32", class()))?
             .0;
@@ -114,7 +117,13 @@ pub fn default_apps() -> Result<()> {
             1,
         )
     };
-    ensure!(rc as isize > 32, "请打开 Windows 设置 → 应用 → 默认应用");
+    ensure!(
+        rc as isize > 32,
+        l!(
+            "Open Windows Settings → Apps → Default apps",
+            "请打开 Windows 设置 → 应用 → 默认应用"
+        )
+    );
     Ok(())
 }
 pub fn install(dir: &Path) -> Result<()> {
@@ -151,21 +160,25 @@ fn associations(root: &RegKey, dir: &Path, menu: Option<bool>) -> Result<()> {
         root.create_subkey(CAP)?
             .0
             .set_value("GlassPlayerMenu", &u32::from(show))?;
-        set(PROG, "", "GlassPlayer 视频")?;
+        set(PROG, "", l!("GlassPlayer Video", "GlassPlayer 视频"))?;
         set(&format!(r"{PROG}\DefaultIcon"), "", &icon)?;
         for k in [PROG, APP] {
             set(&format!(r"{k}\shell\open\command"), "", &cmd)?;
         }
         set(APP, "FriendlyAppName", "GlassPlayer")?;
         set(CAP, "ApplicationName", "GlassPlayer")?;
-        set(CAP, "ApplicationDescription", "本地视频播放器")?;
+        set(
+            CAP,
+            "ApplicationDescription",
+            l!("Local video player", "本地视频播放器"),
+        )?;
         set(CAP, "ApplicationIcon", &icon)?;
         set(APPS, "GlassPlayer", CAP)?;
     }
     for ext in crate::VIDEO {
         let key = verb(ext);
         if menu == Some(true) {
-            set(&key, "", "在 GlassPlayer 中打开")?;
+            set(&key, "", l!("Open in GlassPlayer", "在 GlassPlayer 中打开"))?;
             set(&key, "Icon", &icon)?;
             set(&format!(r"{key}\command"), "", &cmd)?;
         } else if owns(root, &format!(r"{key}\command"), dir) {

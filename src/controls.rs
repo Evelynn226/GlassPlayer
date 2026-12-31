@@ -43,6 +43,7 @@ fn action(key: &str) -> &'static str {
         "H" => "history",
         "L" => "queue",
         "I" => "info",
+        "P" => "pop",
         "PageUp" => "prev",
         "PageDown" => "next",
         "," => "prevFrame",
@@ -53,44 +54,108 @@ fn action(key: &str) -> &'static str {
 fn preset(k: &str) -> Option<usize> {
     k.strip_prefix("preset").and_then(|s| s.parse().ok())
 }
-fn confirmation(op: &str) -> Option<&'static [&'static str]> {
+fn confirmation(op: &str) -> Option<Vec<&'static str>> {
     Some(match op {
-        "clear" => &["移除当前列表？", "仅移除播放列表中的记录，本地视频会保留。"],
-        "clearHistory" => &["清空播放历史？", "将清除播放记录与进度，本地视频会保留。"],
-        "reset" => &["恢复播放器的默认设置？", "保留播放列表和历史记录。"],
-        "toggle:menu" => &[
-            "更改资源管理器右键菜单？",
-            "更改当前用户的「在 GlassPlayer 中打开」菜单。",
+        "clear" => vec![
+            l!("Remove the current list?", "移除当前列表？"),
+            l!(
+                "Only the list entries go. Your video files stay on disk.",
+                "仅移除播放列表中的记录，本地视频会保留。"
+            ),
         ],
-        "toggle:thumb" => &[
-            "更改 Windows 视频缩略图？",
-            "启用后会替代当前处理器，关闭时可恢复。",
+        "clearHistory" => vec![
+            l!("Clear playback history?", "清空播放历史？"),
+            l!(
+                "Clears history and progress. Your video files stay on disk.",
+                "将清除播放记录与进度，本地视频会保留。"
+            ),
         ],
-        "defaults" => &[
-            "将 GlassPlayer 注册为候选播放器？",
-            "继续后，请在 Windows 设置中选择默认应用。",
+        "reset" => vec![
+            l!("Restore default settings?", "恢复播放器的默认设置？"),
+            l!(
+                "Your playlists and history are kept.",
+                "保留播放列表和历史记录。"
+            ),
         ],
-        "unregister" => &[
-            "撤销 GlassPlayer 的系统集成？",
-            "将移除右键菜单、打开方式和缩略图注册。",
+        "toggle:menu" => vec![
+            l!("Change the File Explorer menu?", "更改资源管理器右键菜单？"),
+            l!(
+                "Changes \"Open in GlassPlayer\" for the current user.",
+                "更改当前用户的「在 GlassPlayer 中打开」菜单。"
+            ),
         ],
-        "download" => &[
-            "下载并开启 NVIDIA VFG？",
-            "适用于 RTX 40 / 50 系列。下载约 179.1 MiB，安装约 204 MiB。",
-            "点击「同意并启用」表示接受 NVIDIA 软件许可、",
-            "AI 产品专用条款和开放模型许可。",
-            "许可详情见安装目录内的 licenses/NVIDIA-VFG.txt。",
+        "toggle:thumb" => vec![
+            l!(
+                "Change Windows video thumbnails?",
+                "更改 Windows 视频缩略图？"
+            ),
+            l!(
+                "Replaces the current handler. Turn off to restore it.",
+                "启用后会替代当前处理器，关闭时可恢复。"
+            ),
+        ],
+        "defaults" => vec![
+            l!(
+                "Register GlassPlayer as a player?",
+                "将 GlassPlayer 注册为候选播放器？"
+            ),
+            l!(
+                "Then choose the default app in Windows Settings.",
+                "继续后，请在 Windows 设置中选择默认应用。"
+            ),
+        ],
+        "unregister" => vec![
+            l!(
+                "Remove GlassPlayer from Windows?",
+                "撤销 GlassPlayer 的系统集成？"
+            ),
+            l!(
+                "Removes the menu, Open with and thumbnail entries.",
+                "将移除右键菜单、打开方式和缩略图注册。"
+            ),
+        ],
+        "download" => vec![
+            l!("Download and enable NVIDIA VFG?", "下载并开启 NVIDIA VFG？"),
+            l!(
+                "For RTX 40 / 50 series. 179.1 MiB download, 204 MiB installed.",
+                "适用于 RTX 40 / 50 系列。下载约 179.1 MiB，安装约 204 MiB。"
+            ),
+            l!(
+                "\"Agree & Enable\" accepts the NVIDIA Software License,",
+                "点击「同意并启用」表示接受 NVIDIA 软件许可、"
+            ),
+            l!(
+                "the AI product terms and the Open Model License.",
+                "AI 产品专用条款和开放模型许可。"
+            ),
+            l!(
+                "Details: licenses/NVIDIA-VFG.txt in the install folder.",
+                "许可详情见安装目录内的 licenses/NVIDIA-VFG.txt。"
+            ),
         ],
         _ => return None,
     })
 }
 impl Player {
-    pub fn panel(&mut self, p: &str) {
-        if self.ui.panel == "folder" && p != "folder" {
-            self.browser.request += 1;
-            self.browser.reading = None;
-            self.browser.picker = None;
+    pub fn enter_mini(&mut self, from_fullscreen: bool) {
+        self.save("");
+        self.panel("");
+        self.ui.info = false;
+        self.ui.top = false;
+        self.ui.hover.clear();
+        let video = &self.media.info;
+        let size = mini::fit(num(video, "width"), num(video, "height"));
+        let before = from_fullscreen.then_some(&self.lib.state["window"]);
+        self.ui.mini = Some(mini::enter(self.hwnd, size, self.ui.mini_last, before))
+    }
+    pub fn leave_mini(&mut self) {
+        if let Some(m) = self.ui.mini.take() {
+            self.ui.hover.clear();
+            self.ui.tip_show = false;
+            self.ui.mini_last = Some(mini::leave(self.hwnd, m, self.ui.pin))
         }
+    }
+    pub fn panel(&mut self, p: &str) {
         self.ui.panel = p.into();
         self.ui.input.clear();
         self.ui.scroll = 0.;
@@ -121,7 +186,7 @@ impl Player {
         self.lib.prefs["speed"] = json!(s);
         self.send(json!({"op":"speed","value":s}));
         self.save("speed");
-        self.toast(format!("播放速度  {s}×"))
+        self.toast(lf!("Speed  {s}×", "播放速度  {s}×"))
     }
     pub fn change(&mut self, k: &str, v: Value, w: &mut Window) {
         if k == "speed" {
@@ -142,6 +207,16 @@ impl Player {
         }
         if k != "reset" {
             self.lib.prefs[k] = v;
+        }
+        if matches!(k, "language" | "reset") {
+            i18n::set(field(&self.lib.prefs, "language"));
+            self.sys.status.clear();
+            // The entry in File Explorer is written in the language too.
+            if shell::has_menu(&self.dir)
+                && let Err(e) = shell::player(&self.dir, true)
+            {
+                self.toast(e.to_string())
+            }
         }
         if matches!(k, "multiple" | "interpolator") {
             self.lib.prefs["multiple"] = json!(vfg::factor(&self.lib.prefs));
@@ -205,28 +280,6 @@ impl Player {
         }
         self.save(k)
     }
-    fn browse(&mut self, path: String) {
-        self.browser.picker = None;
-        self.browser.request += 1;
-        self.browser.reading = Some(Instant::now());
-        self.browser.note = "正在读取…".into();
-        self.browser.selected.clear();
-        let req = self.browser.request;
-        let mode = self.browser.mode.clone();
-        let tx = self.push.clone();
-        thread::spawn(move || {
-            let path = path.trim().trim_matches('"');
-            let result = std::panic::catch_unwind(|| {
-                if mode != "folder" && Path::new(path).is_file() {
-                    Ok(Value::String(path.into()))
-                } else {
-                    directories(path, &mode)
-                }
-            })
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("无法解析目录")));
-            let _ = tx.try_send(Msg::Browsed(req, result));
-        });
-    }
     pub fn picked(&mut self, files: Vec<PathBuf>) {
         if files.is_empty() {
             return;
@@ -239,16 +292,33 @@ impl Player {
         });
         self.scan(files, matches!(mode.as_str(), "append" | "folder"))
     }
-    fn choose(&mut self) {
-        if self.browser.picker.take().is_some() {
+    /// The file window of Windows, in the folder of the video that was played last.
+    fn choose(&mut self, mode: &str) {
+        if self
+            .browser
+            .picker
+            .as_ref()
+            .is_some_and(picker::Pending::fresh)
+        {
             return;
         }
+        let path = if self.media.path.is_empty() {
+            self.lib.history.first().map_or("", |e| e.path.as_str())
+        } else {
+            &self.media.path
+        };
+        let dir = Path::new(path)
+            .parent()
+            .filter(|p| p.is_dir())
+            .map_or(String::new(), |p| p.to_string_lossy().into_owned());
         self.browser.serial += 1;
-        let id = self.browser.serial;
-        let path = field(&self.browser.dir, "path");
-        match picker::start(id, path, &self.browser.mode, self.push.clone()) {
+        self.browser.mode = mode.into();
+        match picker::start(self.browser.serial, &dir, mode, self.push.clone()) {
             Ok(job) => self.browser.picker = Some(job),
-            Err(e) => self.toast(format!("无法打开系统选择框 · {e}")),
+            Err(e) => self.toast(lf!(
+                "Could not open the file window · {e}",
+                "无法打开文件选择窗口 · {e}"
+            )),
         }
     }
     fn popup(&mut self, list: Vec<(String, String)>, selected: String, width: f32) {
@@ -324,7 +394,7 @@ impl Player {
         }
         self.sys.thumb = shell::enabled();
         self.sys.menu = shell::has_menu(dir);
-        self.toast("已更新系统集成");
+        self.toast(l!("Windows integration updated", "已更新系统集成"));
         Ok(())
     }
     fn download(&mut self) {
@@ -343,18 +413,12 @@ impl Player {
                 .arg(format!("/select,{path}"))
                 .spawn();
         } else {
-            self.toast("找不到此文件")
+            self.toast(l!("File not found", "找不到此文件"))
         }
     }
     fn commit_edit(&mut self, w: &mut Window) {
         let k = std::mem::take(&mut self.ui.edit);
         let input = std::mem::take(&mut self.ui.input);
-        if k == "path" {
-            if !input.is_empty() {
-                self.browse(input)
-            }
-            return;
-        }
         if input.is_empty() {
             return;
         }
@@ -365,14 +429,20 @@ impl Player {
                 self.lib.prefs["presets"][i]["speed"] = json!((v * 100.).round() / 100.);
                 self.save("")
             } else {
-                self.toast("请输入 0.25 到 4 之间的数值")
+                self.toast(l!(
+                    "Enter a value from 0.25 to 4",
+                    "请输入 0.25 到 4 之间的数值"
+                ))
             }
         } else if let Ok(v) = input.parse::<u32>()
             && (1..=600).contains(&v)
         {
             self.change(&k, json!(v), w)
         } else {
-            self.toast("请输入 1 到 600 之间的整数")
+            self.toast(l!(
+                "Enter a whole number from 1 to 600",
+                "请输入 1 到 600 之间的整数"
+            ))
         }
     }
     fn act(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
@@ -437,6 +507,24 @@ impl Player {
                     );
                 }
             }
+            "pop" => {
+                if self.ui.mini.is_some() {
+                    self.leave_mini()
+                } else if !self.media.loaded {
+                    self.toast(l!("Open a video first", "请先打开视频"))
+                } else if self.ui.full {
+                    self.ui.mini_next = true;
+                    w.toggle_fullscreen()
+                } else {
+                    self.enter_mini(false)
+                }
+            }
+            // These need the whole window.
+            "full" | "info" | "settings" | "tracks" | "queue" | "history"
+                if self.ui.mini.is_some() =>
+            {
+                self.leave_mini()
+            }
             "theme" => self.change("dark", json!(self.lib.prefs["dark"] != true), w),
             "full" => {
                 if !self.media.path.is_empty() || self.ui.full {
@@ -457,7 +545,7 @@ impl Player {
                     self.ui.info_scroll = 0.;
                     self.send(json!({"op":"info"}))
                 } else {
-                    self.toast("请先打开视频")
+                    self.toast(l!("Open a video first", "请先打开视频"))
                 }
             }
             "fold" => {
@@ -484,7 +572,7 @@ impl Player {
             "mode" => {
                 let j = (num(&self.lib.prefs, "mode") as usize + 1) % 4;
                 self.change("mode", json!(j), w);
-                self.toast(MODES[j])
+                self.toast(mode_name(j))
             }
             "prev" | "next" => self.skip(if op == "prev" { -1 } else { 1 }, false, w),
             "play" => {
@@ -509,76 +597,38 @@ impl Player {
             "mute" | "nextFrame" | "prevFrame" | "audio" | "sub" => {
                 self.send(json!({"op":op,"value":arg}))
             }
-            "open" | "append" | "folder" | "subfile" => {
-                let path = if self.media.path.is_empty() {
-                    self.lib.history.first().map_or("", |e| e.path.as_str())
-                } else {
-                    &self.media.path
-                };
-                let path = Path::new(path)
-                    .parent()
-                    .unwrap_or(Path::new(""))
-                    .to_string_lossy()
-                    .into_owned();
-                self.browser.mode = if op == "subfile" { "sub" } else { op }.into();
-                self.browser.selected.clear();
-                self.browser.dir = Value::Null;
-                self.panel("folder");
-                self.browse(path)
-            }
-            "return" => {
-                let target = match self.browser.mode.as_str() {
-                    "sub" => "tracks",
-                    "open" => "",
-                    _ => "queue",
-                };
-                self.panel(target)
-            }
-            "parent" => self.browse(field(&self.browser.dir, "parent").into()),
-            "drives" => self.browse(String::new()),
-            "browse" => {
-                if self.ui.edit == "path" {
-                    self.commit_edit(w)
-                } else {
-                    self.browse(field(&self.browser.dir, "path").into())
-                }
-            }
-            "items" => {
-                if let Some(p) = self.browser.dir["items"][i].as_str() {
-                    self.browse(p.into())
-                }
-            }
-            "videos" => {
-                if let Some(p) = self.browser.dir["videos"][i].as_str() {
-                    self.picked(vec![p.into()])
-                }
-            }
-            "check" if self.browser.note.is_empty() => {
-                let list = if self.browser.mode == "folder" {
-                    "items"
-                } else {
-                    "videos"
-                };
-                if let Some(f) = self.browser.dir[list][i].as_str() {
-                    let sel = &mut self.browser.selected;
-                    if sel.iter().any(|s| s == f) {
-                        sel.retain(|p| p != f)
+            "open" | "append" | "folder" => self.choose(op),
+            "subfile" => self.choose("sub"),
+            "listMenu" => {
+                let tab = self.lib.tab();
+                let mut list = vec![(
+                    "toggle:thumbnails".to_string(),
+                    if self.lib.prefs["thumbnails"] == true {
+                        l!("Hide Thumbnails", "隐藏缩略图")
                     } else {
-                        sel.push(f.into())
+                        l!("Show Thumbnails", "显示缩略图")
                     }
+                    .to_string(),
+                )];
+                if self.lib.rows.iter().any(|r| matches!(r, Row::Folder(..))) {
+                    list.push((
+                        "expand".into(),
+                        if tab.expanded.is_empty() {
+                            l!("Expand All Folders", "全部展开")
+                        } else {
+                            l!("Collapse All Folders", "全部收起")
+                        }
+                        .into(),
+                    ))
                 }
+                if !tab.items.is_empty() || !tab.root.is_empty() {
+                    list.push(("clear".into(), l!("Clear List", "清空列表").into()))
+                }
+                self.popup(list, String::new(), 195.)
             }
-            "chosen" => self.picked(self.browser.selected.iter().map(PathBuf::from).collect()),
-            "choose" => self.choose(),
             "cancelScan" => {
                 self.browser.jobs.clear();
-                self.toast("已取消扫描");
-            }
-            "addFolder" if self.browser.reading.is_none() && self.browser.note.is_empty() => {
-                let path = field(&self.browser.dir, "path");
-                if !path.is_empty() {
-                    self.picked(vec![path.into()])
-                }
+                self.toast(l!("Scan cancelled", "已取消扫描"));
             }
             "tab" => {
                 self.lib.select(i);
@@ -594,7 +644,7 @@ impl Player {
                         (
                             format!("tab:{i}"),
                             if i == 0 {
-                                "临时列表".into()
+                                l!("Quick List", "临时列表").into()
                             } else {
                                 t.root.clone()
                             },
@@ -642,10 +692,10 @@ impl Player {
                     self.ui.context = f.clone();
                     self.popup(
                         [
-                            ("here", "在当前窗口播放"),
-                            ("new", "在新窗口打开"),
-                            ("show", "在文件夹中显示"),
-                            ("remove", "从列表移除"),
+                            ("here", l!("Play in This Window", "在当前窗口播放")),
+                            ("new", l!("Open in New Window", "在新窗口打开")),
+                            ("show", l!("Show in Folder", "在文件夹中显示")),
+                            ("remove", l!("Remove from List", "从列表移除")),
                         ]
                         .map(|(k, t)| (k.into(), t.into()))
                         .into(),
@@ -663,7 +713,7 @@ impl Player {
                     .spawn()
                     .is_err()
                 {
-                    self.toast("无法启动新窗口")
+                    self.toast(l!("Could not open a new window", "无法启动新窗口"))
                 }
             }
             "show" => self.reveal(self.ui.context.clone()),
@@ -764,7 +814,7 @@ impl Player {
                 self.lib.prefs = defaults();
                 self.change("reset", Value::Null, w);
                 self.update_images(w, cx);
-                self.toast("已恢复默认设置")
+                self.toast(l!("Default settings restored", "已恢复默认设置"))
             }
             _ => {}
         }
@@ -850,7 +900,7 @@ impl Player {
                     .enumerate()
                     .any(|(j, a)| Some(j) != idx && a["key"] == k)
             {
-                self.toast("快捷键已占用");
+                self.toast(l!("That shortcut is already in use", "快捷键已占用"));
                 return;
             } else if let Some(i) = idx {
                 p["presets"][i]["key"] = json!(k)
@@ -884,7 +934,9 @@ impl Player {
             if self.ui.popup.take().is_some() {
                 return;
             }
-            if !self.ui.panel.is_empty() {
+            if self.ui.mini.is_some() {
+                self.leave_mini()
+            } else if !self.ui.panel.is_empty() {
                 self.panel("")
             } else if self.ui.info {
                 self.ui.info = false
@@ -930,7 +982,11 @@ impl Player {
             )
         } else if matches!(k, "ArrowUp" | "ArrowDown") {
             self.volume(num(p, "volume") + if k == "ArrowUp" { 5. } else { -5. });
-            self.toast(format!("音量  {}%", num(&self.lib.prefs, "volume")))
+            self.toast(lf!(
+                "Volume  {}%",
+                "音量  {}%",
+                num(&self.lib.prefs, "volume")
+            ))
         } else if !action(k).is_empty() {
             self.act(action(k), w, cx)
         }
@@ -964,7 +1020,11 @@ impl Player {
             s.info_scroll = (s.info_scroll - delta).clamp(0., s.info_limit)
         } else {
             self.volume(num(&self.lib.prefs, "volume") + 3. * delta.signum() as f64);
-            self.toast(format!("音量  {}%", num(&self.lib.prefs, "volume")))
+            self.toast(lf!(
+                "Volume  {}%",
+                "音量  {}%",
+                num(&self.lib.prefs, "volume")
+            ))
         }
         cx.notify()
     }
@@ -1044,13 +1104,18 @@ impl Player {
             }
             return;
         }
-        if self.ui.edit == "path" && id == "addFolder" && !self.ui.input.is_empty() {
-            self.commit_edit(w);
-            cx.notify();
-            return;
-        }
-        if !self.ui.edit.is_empty() && id != "browse" {
+        if !self.ui.edit.is_empty() {
             self.commit_edit(w)
+        }
+        if self.ui.mini.is_some() && matches!(id, "video" | "block" | "") {
+            // The picture is the handle.
+            if e.click_count == 2 {
+                self.leave_mini();
+                cx.notify()
+            } else if e.button == MouseButton::Left {
+                w.start_window_move()
+            }
+            return;
         }
         if e.button == MouseButton::Right {
             if self.ui.popup.take().is_some() {
@@ -1148,8 +1213,7 @@ impl Player {
         {
             cx.notify()
         }
-        let top = !s.full
-            && (s.borderless || self.lib.prefs["fixedTop"] != true)
+        let top = (s.full || s.borderless || self.lib.prefs["fixedTop"] != true)
             && pt[1] < if s.top { 51. } else { 19. };
         if top {
             s.top_since = Some(Instant::now())
