@@ -80,6 +80,10 @@ pub struct Ui {
     pub dpi: f32,
     pub full: bool,
     pub borderless: bool,
+    pub mini: Option<mini::Mini>,
+    pub mini_last: Option<windows_sys::Win32::Foundation::RECT>,
+    /// Asked for in fullscreen, which has to end first.
+    pub mini_next: bool,
     pub max: bool,
     pub top: bool,
     pub pin: bool,
@@ -101,7 +105,7 @@ pub struct Ui {
     pub hits: Vec<Hit>,
     pub drag: Option<Hit>,
     pub seek: Option<f64>,
-    pub confirm: Option<(String, &'static [&'static str])>,
+    pub confirm: Option<(String, Vec<&'static str>)>,
     pub popup: Option<Popup>,
     pub context: String,
     pub binding: String,
@@ -188,6 +192,13 @@ fn texture(sample: &str, p: &Value) -> Option<Pic> {
         }
     }
     image(32, 40, out)
+}
+/// A generous estimate: Latin letters take a little over half the width of CJK ones.
+pub fn text_width(s: &str, size: f32) -> f32 {
+    s.chars()
+        .map(|c| if (c as u32) < 0x2e80 { 0.58 } else { 1. })
+        .sum::<f32>()
+        * size
 }
 pub fn alpha(color: u32, a: u32) -> u32 {
     color << 8 | a.min(255)
@@ -389,7 +400,7 @@ impl<'a> Paint<'a> {
                 } else {
                     self.hover
                 },
-                8.,
+                if w == CAPTION { 0. } else { 8. },
             )
         }
         let size = if w < 32. {
@@ -434,6 +445,10 @@ impl Player {
         }
     }
     fn layout(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.ui.mini_next && !w.is_fullscreen() {
+            self.ui.mini_next = false;
+            self.enter_mini(true)
+        }
         let n = if self.ui.info && self.media.loaded {
             self.details().0.len()
         } else {
@@ -458,8 +473,9 @@ impl Player {
         s.h = w.viewport_size().height.into();
         s.dpi = w.scale_factor();
         s.max = w.is_maximized();
-        let borderless =
-            !w.is_fullscreen() && p["borderless"] == true && !self.media.path.is_empty();
+        let borderless = !w.is_fullscreen()
+            && (p["borderless"] == true || s.mini.is_some())
+            && !self.media.path.is_empty();
         if s.full != w.is_fullscreen() || s.borderless != borderless {
             s.borderless = borderless;
             s.wake = borderless.then(Instant::now);
@@ -467,7 +483,11 @@ impl Player {
             s.full = w.is_fullscreen();
             s.last_move = Some(Instant::now());
             // Suppress the Windows 11 one-pixel border and corners in video-only modes.
-            let corner: i32 = if s.full || borderless { 1 } else { 2 };
+            let corner: i32 = if s.full || borderless && s.mini.is_none() {
+                1
+            } else {
+                2
+            };
             let border: u32 = if s.full || borderless {
                 0xfffffffe
             } else {
@@ -496,7 +516,7 @@ impl Player {
         let side = size(
             &s.panel,
             "width",
-            if s.panel == "queue" {
+            if s.panel == "queue" || s.panel == "settings" {
                 30. * fs
             } else {
                 26. * fs
@@ -518,7 +538,7 @@ impl Player {
             side,
             size(&s.panel, "height", height).clamp(214., height.max(214.)),
         ];
-        let card = size("info", "width", 332.).clamp(
+        let card = size("info", "width", 372.).clamp(
             246.,
             (width * 0.76)
                 .min(if s.panel.is_empty() {
@@ -640,17 +660,17 @@ impl Player {
                 false,
             );
             b.text(
-                [cx - 24., cy + 30., 87., 43.],
-                "打开视频",
+                [cx - 26., cy + 30., 98., 43.],
+                l!("Open Video", "打开视频"),
                 b.fs + 1.,
                 0x08291f,
                 0,
                 true,
             );
-            b.zone(btn, "open", "打开视频  Ctrl+O");
+            b.zone(btn, "open", l!("Open Video  Ctrl+O", "打开视频  Ctrl+O"));
             b.text(
                 [cx - 130., cy + 82., 260., 28.],
-                "或拖入视频和文件夹",
+                l!("or drop videos and folders here", "或拖入视频和文件夹"),
                 b.fs - 1.,
                 b.soft,
                 0,
@@ -658,6 +678,10 @@ impl Player {
             );
         }
         if !s.visible() {
+            return;
+        }
+        if s.mini.is_some() {
+            self.mini_bar(b);
             return;
         }
         let bar = h - 88.;
@@ -687,7 +711,7 @@ impl Player {
                 "volume"
             },
             false,
-            "静音  M",
+            l!("Mute  M", "静音  M"),
         );
         let vw = if w < 880. { 52. } else { 92. };
         b.slider(
@@ -726,7 +750,8 @@ impl Player {
             -1,
             true,
         );
-        let center = w / 2.;
+        // A narrow window needs the room on the right for the buttons there.
+        let center = w / 2. - (760. - w).max(0.) / 2.;
         let gap = if w < 810. { 37. } else { 49. };
         let mode = (num(p, "mode") as usize) % 4;
         for (i, id, icon, tip) in [
@@ -734,11 +759,11 @@ impl Player {
                 -2,
                 "mode",
                 ["order", "loop", "one", "shuffle"][mode],
-                MODES[mode],
+                mode_name(mode),
             ),
-            (-1, "prev", "prev", "上一个  PageUp"),
-            (1, "next", "next", "下一个  PageDown"),
-            (2, "stop", "stop", "停止  S"),
+            (-1, "prev", "prev", l!("Previous  PageUp", "上一个  PageUp")),
+            (1, "next", "next", l!("Next  PageDown", "下一个  PageDown")),
+            (2, "stop", "stop", l!("Stop  S", "停止  S")),
         ] {
             let x = center + gap * i as f32;
             b.tool(
@@ -764,25 +789,37 @@ impl Player {
         b.zone(
             [center - r, y - r, 2. * r, 2. * r],
             "play",
-            "播放 / 暂停  空格",
+            l!("Play / Pause  Space", "播放 / 暂停  空格"),
         );
-        let step = if w < 840. { 35. } else { 44. };
+        let step = if w < 860. { 34. } else { 42. };
         for (i, id, icon, tip) in [
-            (0, "full", if s.full { "exit" } else { "full" }, "全屏  F"),
-            (1, "queue", "list", "播放列表  L"),
-            (2, "history", "history", "播放历史  H"),
-            (3, "tracks", "cc", "音轨和字幕  T"),
+            (
+                0,
+                "full",
+                if s.full { "exit" } else { "full" },
+                l!("Fullscreen  F", "全屏  F"),
+            ),
+            (5, "info", "info", l!("Video Info  I", "视频信息  I")),
+            (1, "pop", "newWindow", l!("Pop Out  P", "小窗播放  P")),
+            (2, "queue", "list", l!("Playlist  L", "播放列表  L")),
+            (3, "history", "history", l!("History  H", "播放历史  H")),
+            (
+                4,
+                "tracks",
+                "cc",
+                l!("Audio & Subtitles  T", "音轨和字幕  T"),
+            ),
         ] {
             b.tool(
                 [w - 52. - i as f32 * step, y - 17., 34., 34.],
                 id,
                 icon,
-                s.panel == id,
+                s.panel == id || id == "info" && s.info,
                 tip,
             )
         }
         b.btn(
-            [w - 76. - 4. * step, y - 16., 57., 32.],
+            [w - 76. - 6. * step, y - 16., 57., 32.],
             "pick:speed",
             format!("{}×", num(p, "speed")),
             false,
@@ -797,10 +834,65 @@ impl Player {
             b.text(r, clock(at), 13., b.fg, 0, true)
         }
     }
+    /// What the pop-out shows while the pointer is over it.
+    fn mini_bar(&self, b: &mut Paint) {
+        let s = &self.ui;
+        let m = &self.media;
+        let (w, h) = (s.w, s.h);
+        let shade = alpha(b.base, 205);
+        b.bg([0., 0., w, 38.], shade, 0.);
+        b.bg([0., h - 32., w, 32.], shade, 0.);
+        b.zone([0., h - 32., w, 32.], "block", "");
+        let muted = m.tick["mute"] == "yes" || num(&self.lib.prefs, "volume") == 0.;
+        for (x, id, icon, tip) in [
+            (
+                5.,
+                "pop",
+                "restore",
+                l!("Back to Player  Esc", "返回播放器  Esc"),
+            ),
+            (
+                39.,
+                "mute",
+                if muted { "mute" } else { "volume" },
+                l!("Mute  M", "静音  M"),
+            ),
+            (w - 37., "quit", "close", l!("Close", "关闭")),
+        ] {
+            b.tool([x, 3., 32., 32.], id, icon, false, tip)
+        }
+        b.text(
+            [76., 0., w - 118., 38.],
+            format!("{} / {}", clock(s.seek.unwrap_or(m.pos)), clock(m.dur)),
+            12.,
+            b.soft,
+            1,
+            true,
+        );
+        let (cx, cy) = (w / 2., h / 2.);
+        let r = if s.hover == "play" { 24. } else { 22. };
+        b.bg([cx - r, cy - r, r * 2., r * 2.], alpha(MINT, 255), r);
+        b.pic(
+            [cx - 11., cy - 11., 22., 22.],
+            &s.sprites[if m.loaded && !m.paused && !m.ended {
+                "paused"
+            } else {
+                "playd"
+            }],
+            0.,
+            false,
+        );
+        b.zone([cx - r, cy - r, r * 2., r * 2.], "play", "");
+        b.slider(
+            [20., h - 27., w - 40., 22.],
+            "seek",
+            (s.seek.unwrap_or(m.pos) / m.dur.max(0.01)) as f32,
+        )
+    }
     fn top_bar(&self, b: &mut Paint) {
         let s = &self.ui;
         let fixed = self.lib.prefs["fixedTop"] == true && !s.borderless;
-        if s.full || (!fixed && !s.top) {
+        if s.mini.is_some() || !s.top && (s.full || !fixed) {
             return;
         }
         let bar = [0., 0., s.w, 48.];
@@ -810,7 +902,7 @@ impl Player {
                 b.base,
                 if self.lib.prefs["glass"] != true {
                     255
-                } else if !fixed {
+                } else if s.full || !fixed {
                     244
                 } else if s.max {
                     147
@@ -820,59 +912,91 @@ impl Player {
             ),
             0.,
         );
-        b.zone(bar, "move", "");
+        b.zone(bar, if s.full { "block" } else { "move" }, "");
         b.icon([15., 11., 26., 26.], "brand", false);
         b.text([50., 0., 112., 48.], "GlassPlayer", 16., b.fg, -1, true);
         b.text(
-            [165., 0., s.w - 500., 48.],
+            [165., 0., s.w - 165. - 350., 48.],
             name(&self.media.path),
             13.,
             b.soft,
             0,
             false,
         );
+        // Window buttons sit in the corner, as in any other window.
+        let (max, icon, tip) = if s.full {
+            ("full", "exit", l!("Exit Fullscreen  Esc", "退出全屏  Esc"))
+        } else if s.max {
+            ("max", "restore", l!("Restore", "还原"))
+        } else {
+            ("max", "max", l!("Maximize", "最大化"))
+        };
+        for (i, id, icon, tip) in [
+            (1, "quit", "close", l!("Close", "关闭")),
+            (2, max, icon, tip),
+            (3, "min", "min", l!("Minimize", "最小化")),
+        ] {
+            b.tool(
+                [s.w - i as f32 * CAPTION, 0., CAPTION, 48.],
+                id,
+                icon,
+                false,
+                tip,
+            )
+        }
+        let x = s.w - 3. * CAPTION - 10.;
+        b.bg([x, 15., 1., 18.], b.rail, 0.);
+        let r = [x - 114., 8., 104., 32.];
+        let on = s.panel == "settings";
+        b.btn(r, "settings", "", on);
+        b.icon([r[0] + 11., 15., 18., 18.], "sliders", on);
+        b.text(
+            [r[0] + 36., 8., 66., 32.],
+            l!("Settings", "设置"),
+            13.,
+            if on { b.accent } else { b.fg },
+            -1,
+            true,
+        );
+        b.zone(r, "settings", l!("Settings  Ctrl+,", "设置  Ctrl+,"));
+        if self.sys.newer {
+            b.bg([r[0] + 95., 11., 6., 6.], alpha(b.accent, 255), 3.)
+        }
         for (i, id, icon, on, tip) in [
-            (0, "quit", "close", false, "关闭"),
             (
                 1,
-                "max",
-                if s.max { "restore" } else { "max" },
-                false,
-                "最大化 / 还原",
-            ),
-            (2, "min", "min", false, "最小化"),
-            (
-                3,
-                "settings",
-                "sliders",
-                s.panel == "settings",
-                "设置  Ctrl+,",
-            ),
-            (
-                4,
                 "theme",
                 if b.dark { "sun" } else { "moon" },
                 false,
-                "切换主题",
+                l!("Switch Theme", "切换主题"),
             ),
-            (5, "pin", "pin", s.pin, "窗口置顶"),
-            (6, "info", "info", s.info, "视频信息  I"),
+            (2, "pin", "pin", s.pin, l!("Always on Top", "窗口置顶")),
         ] {
-            let x = s.w - 42. - i as f32 * 42. - if i > 2 { 14. } else { 0. };
-            b.tool([x, 6., 36., 36.], id, icon, on, tip);
-            if id == "settings" && self.sys.newer {
-                b.bg([x + 28., 9., 6., 6.], alpha(b.accent, 255), 3.)
-            }
+            b.tool(
+                [r[0] - 2. - i as f32 * 38., 7., 34., 34.],
+                id,
+                icon,
+                on,
+                tip,
+            )
         }
     }
 }
-pub const MODES: [&str; 4] = ["顺序播放", "列表循环", "单个循环", "随机播放"];
+const CAPTION: f32 = 46.;
+pub fn mode_name(mode: usize) -> &'static str {
+    match mode {
+        0 => l!("Play in Order", "顺序播放"),
+        1 => l!("Repeat Playlist", "列表循环"),
+        2 => l!("Repeat One", "单个循环"),
+        _ => l!("Shuffle", "随机播放"),
+    }
+}
 
 impl Player {
     fn floating(&self, b: &mut Paint) {
         let s = &self.ui;
         if let Some((id, lines)) = &s.confirm {
-            let w = if lines.len() > 2 { 518. } else { 410. };
+            let w = if lines.len() > 2 { 518. } else { 470. };
             let h = 100. + lines.len() as f32 * 27.;
             let x = (s.w - w) * 0.5;
             let y = (s.h - h) * 0.5;
@@ -896,16 +1020,16 @@ impl Player {
             b.btn(
                 [x + w - 224., y + h - 51., 92., 32.],
                 "confirmNo",
-                "取消",
+                l!("Cancel", "取消"),
                 false,
             );
             b.btn(
                 [x + w - 124., y + h - 51., 106., 32.],
                 "confirmYes",
                 if id == "download" {
-                    "同意并启用"
+                    l!("Agree & Enable", "同意并启用")
                 } else {
-                    "确定"
+                    l!("OK", "确定")
                 },
                 true,
             )
@@ -949,14 +1073,14 @@ impl Player {
                 )
             }
         } else if let Some((note, _)) = &s.note {
-            let width = (note.chars().count() as f32 * 14. + 38.).min(s.w - 44.);
+            let width = (text_width(note, 14.) + 38.).min(s.w - 44.);
             let r = [(s.w - width) / 2., s.h - 138., width, 34.];
             b.bg(r, 0x101917ef, 11.);
             b.text(r, note, 14., 0xf3faf6, 0, true)
         } else if s.tip_show && s.drag.is_none() {
             let tip = s.hit(s.point).tip;
             if !tip.is_empty() {
-                let width = (tip.chars().count() as f32 * 12. + 24.).min(s.w - 28.);
+                let width = (text_width(&tip, 12.) + 24.).min(s.w - 28.);
                 let x = (s.point[0] - width / 2.).clamp(6., s.w - width - 6.);
                 let y = if s.point[1] > 60. {
                     s.point[1] - 40.
