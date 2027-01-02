@@ -71,6 +71,10 @@ fn popup_keeps_fractional_wheel_motion_and_keyboard_selection() {
     assert_eq!(p.offset, 0);
 }
 #[derive(Default)]
+pub struct AssocDialog {
+    pub selected: Vec<String>,
+}
+#[derive(Default)]
 pub struct Ui {
     pub glass_state: u8,
     pub last_move: Option<Instant>,
@@ -102,6 +106,7 @@ pub struct Ui {
     pub drag: Option<Hit>,
     pub seek: Option<f64>,
     pub confirm: Option<(String, &'static [&'static str])>,
+    pub assoc: Option<AssocDialog>,
     pub popup: Option<Popup>,
     pub context: String,
     pub binding: String,
@@ -650,7 +655,7 @@ impl Player {
             b.zone(btn, "open", "打开视频  Ctrl+O");
             b.text(
                 [cx - 130., cy + 82., 260., 28.],
-                "或拖入视频和文件夹",
+                "或拖入视频、文件夹和播放列表",
                 b.fs - 1.,
                 b.soft,
                 0,
@@ -871,7 +876,110 @@ pub const MODES: [&str; 4] = ["顺序播放", "列表循环", "单个循环", "�
 impl Player {
     fn floating(&self, b: &mut Paint) {
         let s = &self.ui;
-        if let Some((id, lines)) = &s.confirm {
+        if let Some(d) = &s.assoc {
+            let w = (s.w - 40.).clamp(520., 760.);
+            let h = (s.h - 24.).clamp(360., 430.);
+            let x = (s.w - w) / 2.;
+            let y = (s.h - h) / 2.;
+            b.bg([0., 0., s.w, s.h], 0x00000065, 0.);
+            b.zone([0., 0., s.w, s.h], "block", "");
+            b.bg(
+                [x, y, w, h],
+                alpha(if b.dark { 0x202725 } else { 0xfafcfb }, 255),
+                15.,
+            );
+            b.zone([x, y, w, h], "block", "");
+            b.text(
+                [x + 20., y + 10., w - 230., 32.],
+                "选择关联格式",
+                17.,
+                b.fg,
+                -1,
+                true,
+            );
+            b.btn([x + w - 208., y + 12., 88., 28.], "assocAll", "全选", false);
+            b.btn(
+                [x + w - 112., y + 12., 92., 28.],
+                "assocNone",
+                "清空",
+                false,
+            );
+            b.text(
+                [x + 20., y + 42., w - 40., 24.],
+                "确认后这些格式可在右键菜单和「打开方式」中选择 GlassPlayer。",
+                12.,
+                b.soft,
+                -1,
+                false,
+            );
+            let cols = 6usize;
+            let gap = 4.;
+            let inner_w = w - 40.;
+            let col_w = (inner_w - gap * (cols - 1) as f32) / cols as f32;
+            let row_h = 27.;
+            let mut cy = y + 72.;
+            for (label, exts) in [("视频", crate::VIDEO), ("播放列表", crate::PLAYLIST)] {
+                b.text([x + 20., cy, inner_w, 20.], label, 13., b.accent, -1, true);
+                cy += 21.;
+                for (i, ext) in exts.iter().enumerate() {
+                    let col = i % cols;
+                    let row = i / cols;
+                    let rx = x + 20. + col as f32 * (col_w + gap);
+                    let ry = cy + row as f32 * row_h;
+                    let id = format!("assoc:{ext}");
+                    let selected = d.selected.iter().any(|s| s.as_str() == *ext);
+                    let r = [rx, ry, col_w, row_h - 2.];
+                    if selected || b.hot == id {
+                        b.bg(r, if selected { b.active } else { b.hover }, 6.);
+                    }
+                    b.bg(
+                        [rx + 4., ry + 5., 16., 16.],
+                        if selected {
+                            alpha(b.accent, 255)
+                        } else {
+                            b.rail
+                        },
+                        4.,
+                    );
+                    if selected {
+                        b.text(
+                            [rx + 4., ry + 3., 16., 20.],
+                            "✓",
+                            12.,
+                            if b.dark { 0x102b22 } else { 0xffffff },
+                            0,
+                            true,
+                        );
+                    }
+                    b.text(
+                        [rx + 25., ry, col_w - 27., row_h - 2.],
+                        format!(".{ext}"),
+                        13.,
+                        if selected { b.accent } else { b.fg },
+                        -1,
+                        selected,
+                    );
+                    b.zone(r, &id, &format!(".{ext}"));
+                }
+                cy += exts.len().div_ceil(cols) as f32 * row_h + 6.;
+            }
+            let by = y + h - 44.;
+            b.text(
+                [x + 20., by, w - 260., 32.],
+                format!("已选择 {} 种格式", d.selected.len()),
+                13.,
+                b.soft,
+                -1,
+                false,
+            );
+            b.btn([x + w - 224., by, 92., 32.], "assocCancel", "取消", false);
+            b.btn(
+                [x + w - 124., by, 104., 32.],
+                "assocApply",
+                "确认关联",
+                true,
+            );
+        } else if let Some((id, lines)) = &s.confirm {
             let w = if lines.len() > 2 { 518. } else { 410. };
             let h = 100. + lines.len() as f32 * 27.;
             let x = (s.w - w) * 0.5;

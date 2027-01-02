@@ -416,6 +416,13 @@ impl Player {
                 "清空",
                 false,
             )
+        } else if panel == "queue" {
+            b.btn(
+                [x + w - 120., y + 11., 72., 27.],
+                "importPlaylist",
+                "导入列表",
+                false,
+            )
         }
         b.tool(
             [x + w - 44., y + 8., 32., 32.],
@@ -439,6 +446,7 @@ impl Player {
         } else if panel == "queue" {
             let tab = self.lib.tab();
             let root = !tab.root.is_empty();
+            let playlist = !tab.playlist.is_empty();
             let n = self.lib.tabs.len();
             let overflow = if n > 3 { 35. } else { 0. };
             let gap = ((rw - overflow) / (n.min(3) as f32)).min(146.);
@@ -446,12 +454,18 @@ impl Player {
             for (i, t) in self.lib.tabs.iter().enumerate().skip(start).take(3) {
                 let selected = i == self.lib.sel;
                 let tx = l + (i - start) as f32 * gap;
-                let close = if selected && root { 26. } else { 0. };
+                let close = if selected && (root || !t.playlist.is_empty()) {
+                    26.
+                } else {
+                    0.
+                };
                 b.btn(
                     [tx, top, gap - 4. - close, 32.],
                     &format!("tab:{i}"),
                     if i == 0 {
                         "临时列表"
+                    } else if !t.playlist.is_empty() {
+                        name(&t.playlist)
                     } else {
                         name(&t.root)
                     },
@@ -463,7 +477,11 @@ impl Player {
                         "clear",
                         "close",
                         false,
-                        "移除此文件夹列表",
+                        if !t.playlist.is_empty() {
+                            "移除此播放列表"
+                        } else {
+                            "移除此文件夹列表"
+                        },
                     )
                 }
             }
@@ -484,6 +502,8 @@ impl Player {
                 } else {
                     "全部收起"
                 }
+            } else if playlist {
+                "关闭"
             } else if !root && !tab.items.is_empty() {
                 "清空"
             } else {
@@ -763,7 +783,7 @@ impl Player {
                     b.icon([l + rw / 2. - 18., cy - 19., 36., 36.], "folder", true);
                     b.text(
                         [l, cy + 26., rw, 30.],
-                        "把视频或文件夹拖到窗口",
+                        "把视频、文件夹或播放列表拖到窗口",
                         b.fs,
                         b.fg,
                         0,
@@ -771,7 +791,7 @@ impl Player {
                     );
                     b.text(
                         [l, cy + 54., rw, 24.],
-                        "每个文件夹单独建一个标签，子目录可折叠",
+                        "文件夹分标签 · 播放列表保持原顺序",
                         b.fs.min(15.) - 2.,
                         b.soft,
                         0,

@@ -42,6 +42,9 @@ impl Player {
         self.send(json!({"op":"quit"}));
     }
     fn remember(&mut self) {
+        if !self.lib.autosave() {
+            return;
+        }
         let m = &self.media;
         if m.loaded
             && let Some(h) = self
@@ -73,14 +76,13 @@ impl Player {
         self.remember();
         self.ui.seek = None;
         self.ui.drag = None;
-        let old = self.lib.history.iter().find(|h| key(&h.path) == key(&file));
-        let dur = old.map_or(0., |h| h.duration);
-        let pos = start.unwrap_or_else(|| {
-            old.filter(|h| {
-                self.lib.prefs["resume"] == true && h.pos >= 2. && h.pos < h.duration - 2.
-            })
-            .map_or(0., |h| h.pos)
-        });
+        let dur = self
+            .lib
+            .history
+            .iter()
+            .find(|h| key(&h.path) == key(&file))
+            .map_or(0., |h| h.duration);
+        let pos = start.unwrap_or_else(|| self.lib.resume_at(&file).unwrap_or(0.));
         self.lib.playing = self.lib.locate(&file);
         if let Some(i) = self.lib.playing {
             self.lib.tabs[i].reveal(&file);
@@ -175,18 +177,24 @@ impl Player {
         if let Some((t, fast)) = self.media.queued.take() {
             self.seek(t, fast, 0.)
         }
+        // Keep the intended destination even if playback is interrupted before the next tick.
+        if self.media.loaded && self.lib.autosave() {
+            self.save("");
+        }
     }
     fn import(&mut self, result: Import, w: &mut Window) {
         self.ui.confirm = None;
         let Import {
             groups,
+            playlists,
             subs,
+            errors,
             append,
             skipped,
         } = result;
         self.ui.popup = None;
-        let mut first = None;
-        let mut count = 0;
+        let mut pending: Option<(usize, String, Option<f64>)> = None;
+        let mut count = 0usize;
         let mut group = false;
         for (root, paths) in groups {
             if paths.is_empty() {
@@ -213,7 +221,8 @@ impl Player {
                     .tabs
                     .iter()
                     .position(|t| {
-                        (!self.lib.primary || !t.root.is_empty())
+                        t.playlist.is_empty()
+                            && (!self.lib.primary || !t.root.is_empty())
                             && paths.iter().all(|s| t.items.contains(s))
                     })
                     .unwrap_or(0);
@@ -255,11 +264,58 @@ impl Player {
             if before == 0 {
                 tab.reveal(&file)
             }
-            if first.is_none() {
-                first = Some((idx, file))
+            if pending.is_none() {
+                pending = Some((idx, file, None))
             }
         }
-        if let Some((i, file)) = first {
+        for playlist in playlists {
+            if playlist.entries.is_empty() {
+                continue;
+            }
+            let (preferred, hint) = self.lib.playlist_start(
+                &playlist.entries,
+                playlist.last_played.as_deref(),
+                playlist.resume,
+            );
+            if append {
+                let tab = &mut self.lib.tabs[self.lib.sel];
+                let before = tab.items.len();
+                tab.add(playlist.entries);
+                count += tab.items.len().saturating_sub(before);
+                let file = tab
+                    .items
+                    .iter()
+                    .find(|p| key(p) == key(&preferred))
+                    .cloned()
+                    .unwrap_or(preferred);
+                if pending.is_none() {
+                    pending = Some((self.lib.sel, file, hint));
+                }
+                continue;
+            }
+            let identity = format!("playlist:{}", key(&playlist.source));
+            let idx = if let Some(i) = self.lib.tabs.iter().position(|t| t.identity() == identity) {
+                let tab = &mut self.lib.tabs[i];
+                tab.root.clear();
+                tab.expanded.clear();
+                tab.playlist = playlist.source.clone();
+                tab.items = playlist.entries;
+                i
+            } else {
+                self.lib.tabs.push(Tab {
+                    playlist: playlist.source,
+                    items: playlist.entries,
+                    ..Default::default()
+                });
+                self.lib.tabs.len() - 1
+            };
+            count += self.lib.tabs[idx].items.len();
+            if pending.is_none() {
+                pending = Some((idx, preferred, hint));
+            }
+        }
+        let imported = pending.is_some();
+        if let Some((i, file, hint)) = pending {
             self.lib.select(i);
             self.ui.scroll = 0.;
             if group || append {
@@ -268,15 +324,26 @@ impl Player {
                 self.panel("")
             }
             if !append || self.media.path.is_empty() {
-                self.play(file, None, false, w)
+                self.play(file, hint, false, w)
             } else {
                 self.toast(format!("已添加 {count} 个视频"))
             }
             self.save("")
-        } else if subs.is_empty() {
+        } else if errors.is_empty() && subs.is_empty() {
             self.toast("没有找到可播放的视频")
         }
-        if skipped > 0 {
+        if let Some(error) = errors.first() {
+            let more = if errors.len() > 1 {
+                format!("（另有 {} 个播放列表无法读取）", errors.len() - 1)
+            } else {
+                String::new()
+            };
+            if imported {
+                self.toast(format!("已导入 {count} 个视频 · {error}{more}"));
+            } else {
+                self.toast(format!("{error}{more}"));
+            }
+        } else if skipped > 0 {
             self.toast(format!(
                 "新增 {count} 个视频，跳过 {skipped} 个无法读取的项目"
             ));
@@ -315,16 +382,24 @@ impl Player {
         if num(&v, "duration") > 0. {
             m.dur = num(&v, "duration")
         }
+        let paused_changed = m.paused != (v["pause"] == "yes");
         m.paused = v["pause"] == "yes";
         let end = v["eof-reached"] == "yes";
         let advance = end && !m.ended;
         m.ended = end;
         m.tick = v;
-        self.dirty = true;
-        self.remember();
+        let autosave = self.lib.autosave();
+        if autosave {
+            self.dirty = true;
+            self.remember();
+        }
         if advance {
-            self.save("");
+            if autosave {
+                self.save("");
+            }
             self.skip(1, true, w)
+        } else if paused_changed && autosave {
+            self.save("");
         }
         !self.ui.full || self.ui.visible() || self.ui.info
     }
@@ -498,7 +573,7 @@ impl Player {
                 if self.log.is_some() {
                     self.log(json!({"event":"picker","error":files.as_ref().err().map(|e|format!("{e:#}"))}))
                 }
-                if self.ui.panel == "folder" {
+                if self.ui.panel == "folder" || self.browser.mode == "playlist" {
                     match files {
                         Ok(files) => self.picked(files),
                         Err(e) => self.toast(format!("系统选择失败 · {e}")),
@@ -560,17 +635,7 @@ impl Player {
                         }
                         m.loaded = true;
                         m.opened = now();
-                        self.lib.history.retain(|h| key(&h.path) != key(&m.path));
-                        self.lib.history.insert(
-                            0,
-                            Seen {
-                                path: m.path.clone(),
-                                opened: m.opened,
-                                pos: m.pos,
-                                duration: m.dur,
-                                finished: false,
-                            },
-                        );
+                        self.lib.record_opened(&m.path, m.opened, m.pos, m.dur);
                         let tracks = std::mem::take(&mut m.restore_tracks);
                         for s in &self.media.subtitles {
                             self.send(json!({"op":"subfile","value":s}))

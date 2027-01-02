@@ -8,10 +8,14 @@ const VIDEO: &[&str] = &[
     "hevc", "h264", "h265", "av1", "ivf", "y4m", "dv", "mka", "mpv", "m2v", "m4s",
 ];
 const SUB: &[&str] = &["srt", "ass", "ssa", "sub", "vtt", "sup", "idx"];
+const PLAYLIST: &[&str] = &["dpl", "m3u", "m3u8", "pls", "xspf", "wpl", "asx", "wax", "wvx"];
 fn matches_ext(p: &Path, extensions: &[&str]) -> bool {
     p.extension()
         .and_then(|s| s.to_str())
         .is_some_and(|s| extensions.contains(&s.to_ascii_lowercase().as_str()))
+}
+fn is_playlist(p: &Path) -> bool {
+    matches_ext(p, PLAYLIST)
 }
 
 #[derive(Default)]
@@ -41,9 +45,18 @@ impl ScanJob {
     }
 }
 #[derive(Default)]
+struct PlaylistImport {
+    source: String,
+    entries: Vec<String>,
+    last_played: Option<String>,
+    resume: Option<f64>,
+}
+#[derive(Default)]
 struct Import {
     groups: Vec<(String, Vec<String>)>,
+    playlists: Vec<PlaylistImport>,
     subs: Vec<String>,
+    errors: Vec<String>,
     skipped: usize,
     append: bool,
 }
@@ -122,6 +135,18 @@ fn collect_paths(paths: Vec<PathBuf>, append: bool, progress: &Progress) -> Resu
             }
             Err(_) => result.skipped += 1,
             _ if matches_ext(&path, SUB) => result.subs.push(s.to_owned()),
+            _ if is_playlist(&path) => match playlists::load(&path) {
+                Ok(list) => result.playlists.push(PlaylistImport {
+                    source: s.to_owned(),
+                    entries: list.entries,
+                    last_played: list.last_played,
+                    resume: list.resume,
+                }),
+                Err(e) => {
+                    result.skipped += 1;
+                    result.errors.push(format!("{e:#}"));
+                }
+            },
             _ => loose.push(s.to_owned()),
         }
     }
@@ -149,7 +174,8 @@ fn directories(path: &str, mode: &str) -> Result<Value> {
             items.push(entry.path())
         } else if mode != "folder"
             && ty.is_file()
-            && matches_ext(&entry.path(), if mode == "sub" { SUB } else { VIDEO })
+            && (matches_ext(&entry.path(), if mode == "sub" { SUB } else { VIDEO })
+                || mode != "sub" && is_playlist(&entry.path()))
         {
             videos.push(entry.path())
         }
@@ -274,6 +300,47 @@ mod folder_tests {
                 .collect::<Vec<_>>(),
             ["预告.MP4", "1.mp4", "10.WEBM", "2.mkv"]
         );
+    }
+    #[test]
+    fn playlist_is_expanded_in_order_and_bad_files_are_reported() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        for file in ["10.mp4", "2.mp4"] {
+            fs::write(dir.join(file), []).unwrap();
+        }
+        let dpl = dir.join("跨目录.dpl");
+        fs::write(
+            &dpl,
+            "DAUMPLAYLIST\nsaveplaypos=1\nplayname=2.mp4\nplaytime=4500\n1*file*10.mp4\n2*file*2.mp4\n",
+        )
+        .unwrap();
+        let job = Progress::default();
+        let import = collect_paths(vec![dpl.clone()], false, &job).unwrap();
+        assert!(import.groups.is_empty());
+        assert_eq!(import.playlists.len(), 1);
+        assert_eq!(
+            import.playlists[0]
+                .entries
+                .iter()
+                .map(|p| name(p))
+                .collect::<Vec<_>>(),
+            ["10.mp4", "2.mp4"]
+        );
+        assert_eq!(
+            import.playlists[0].last_played.as_deref().map(name),
+            Some("2.mp4")
+        );
+        assert_eq!(import.playlists[0].resume, Some(4.5));
+        assert_eq!(import.skipped, 0);
+        assert!(import.errors.is_empty());
+
+        let bad = dir.join("坏列表.dpl");
+        fs::write(&bad, "#EXTM3U\n").unwrap();
+        let import = collect_paths(vec![bad], false, &job).unwrap();
+        assert!(import.playlists.is_empty());
+        assert_eq!(import.skipped, 1);
+        assert_eq!(import.errors.len(), 1);
+        assert!(import.errors[0].contains("DAUMPLAYLIST"));
     }
     #[test]
     fn cancellation_and_inactivity_deadline() {

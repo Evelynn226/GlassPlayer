@@ -58,17 +58,9 @@ fn confirmation(op: &str) -> Option<&'static [&'static str]> {
         "clear" => &["移除当前列表？", "仅移除播放列表中的记录，本地视频会保留。"],
         "clearHistory" => &["清空播放历史？", "将清除播放记录与进度，本地视频会保留。"],
         "reset" => &["恢复播放器的默认设置？", "保留播放列表和历史记录。"],
-        "toggle:menu" => &[
-            "更改资源管理器右键菜单？",
-            "更改当前用户的「在 GlassPlayer 中打开」菜单。",
-        ],
         "toggle:thumb" => &[
             "更改 Windows 视频缩略图？",
             "启用后会替代当前处理器，关闭时可恢复。",
-        ],
-        "defaults" => &[
-            "将 GlassPlayer 注册为候选播放器？",
-            "继续后，请在 Windows 设置中选择默认应用。",
         ],
         "unregister" => &[
             "撤销 GlassPlayer 的系统集成？",
@@ -234,7 +226,7 @@ impl Player {
         let mode = self.browser.mode.clone();
         self.panel(match mode.as_str() {
             "sub" => "tracks",
-            "append" | "folder" => "queue",
+            "playlist" | "append" | "folder" => "queue",
             _ => "",
         });
         self.scan(files, matches!(mode.as_str(), "append" | "folder"))
@@ -313,19 +305,26 @@ impl Player {
     fn system(&mut self, k: &str) -> Result<()> {
         let dir = &self.dir;
         match k {
-            "menu" => shell::player(dir, !self.sys.menu)?,
             "thumb" => shell::register(dir, !self.sys.thumb)?,
-            "defaults" => {
-                shell::player(dir, self.sys.menu)?;
-                shell::default_apps()?
-            }
+            "defaults" => shell::default_apps()?,
             "unregister" => shell::unregister_owned(dir)?,
             _ => return Ok(()),
         }
         self.sys.thumb = shell::enabled();
-        self.sys.menu = shell::has_menu(dir);
-        self.toast("已更新系统集成");
+        self.sys.assoc = shell::registered_extensions(dir);
+        self.toast(if k == "defaults" {
+            "已打开 Windows 默认应用设置"
+        } else {
+            "已更新系统集成"
+        });
         Ok(())
+    }
+    fn open_assoc(&mut self) {
+        self.ui.assoc = Some(AssocDialog {
+            selected: shell::registered_extensions(&self.dir),
+        });
+        self.ui.popup = None;
+        self.ui.confirm = None;
     }
     fn download(&mut self) {
         if self.sys.download.is_some() {
@@ -469,6 +468,53 @@ impl Player {
                 self.ui.info_scroll = 0.
             }
             "reveal" => self.reveal(self.media.path.clone()),
+            "assocOpen" => self.open_assoc(),
+            "assocCancel" => self.ui.assoc = None,
+            "assocAll" => {
+                if let Some(d) = self.ui.assoc.as_mut() {
+                    d.selected = crate::VIDEO
+                        .iter()
+                        .chain(crate::PLAYLIST.iter())
+                        .map(|ext| (*ext).to_owned())
+                        .collect();
+                }
+            }
+            "assocNone" => {
+                if let Some(d) = self.ui.assoc.as_mut() {
+                    d.selected.clear();
+                }
+            }
+            "assoc" => {
+                if let Some(d) = self.ui.assoc.as_mut()
+                    && crate::VIDEO
+                        .iter()
+                        .chain(crate::PLAYLIST.iter())
+                        .any(|ext| *ext == arg)
+                {
+                    if let Some(i) = d.selected.iter().position(|ext| ext == arg) {
+                        d.selected.remove(i);
+                    } else {
+                        d.selected.push(arg.to_owned());
+                    }
+                }
+            }
+            "assocApply" => {
+                if let Some(d) = self.ui.assoc.as_ref() {
+                    let selected = d.selected.clone();
+                    if let Err(e) = shell::apply_associations(&self.dir, &selected) {
+                        self.toast(format!("关联失败 · {e}"));
+                    } else {
+                        self.sys.assoc = shell::registered_extensions(&self.dir);
+                        self.ui.assoc = None;
+                        let n = self.sys.assoc.len();
+                        self.toast(if n == 0 {
+                            "已取消全部格式关联".into()
+                        } else {
+                            format!("已关联 {n} 种格式")
+                        });
+                    }
+                }
+            }
             "settings" | "tracks" | "queue" | "history" if arg.is_empty() => {
                 if self.ui.panel == op {
                     self.panel("")
@@ -491,6 +537,9 @@ impl Player {
                 if self.media.ended {
                     self.play(self.media.path.clone(), Some(0.), false, w)
                 } else if self.media.loaded {
+                    if self.lib.autosave() {
+                        self.save("");
+                    }
                     self.send(json!({"op":"pause"}))
                 } else if let Some(f) = self
                     .lib
@@ -508,6 +557,12 @@ impl Player {
             "stop" => self.stop(w),
             "mute" | "nextFrame" | "prevFrame" | "audio" | "sub" => {
                 self.send(json!({"op":op,"value":arg}))
+            }
+            "importPlaylist" => {
+                self.browser.mode = "playlist".into();
+                self.browser.selected.clear();
+                self.browser.dir = Value::Null;
+                self.choose()
             }
             "open" | "append" | "folder" | "subfile" => {
                 let path = if self.media.path.is_empty() {
@@ -595,6 +650,8 @@ impl Player {
                             format!("tab:{i}"),
                             if i == 0 {
                                 "临时列表".into()
+                            } else if !t.playlist.is_empty() {
+                                name(&t.playlist).to_owned()
                             } else {
                                 t.root.clone()
                             },
@@ -705,7 +762,7 @@ impl Player {
                 }
             }
             "toggle" => match arg {
-                "menu" | "thumb" => {
+                "thumb" => {
                     if let Err(e) = self.system(arg) {
                         self.toast(e.to_string())
                     }
@@ -783,6 +840,14 @@ impl Player {
         if self.ui.confirm.is_some() {
             if k == "Escape" {
                 self.ui.confirm = None;
+            }
+            return;
+        }
+        if self.ui.assoc.is_some() {
+            match k {
+                "Escape" => self.ui.assoc = None,
+                "Enter" => self.act("assocApply", w, cx),
+                _ => {}
             }
             return;
         }
@@ -942,6 +1007,9 @@ impl Player {
         }
         let s = &mut self.ui;
         let pt = [e.position.x.into(), e.position.y.into()];
+        if s.assoc.is_some() {
+            return;
+        }
         if let Some(p) = s.popup.as_mut() {
             // rf-gpui splits a single wheel notch across several redraws.
             // Accumulate the actual distance, including precision touchpad input.
@@ -1041,6 +1109,12 @@ impl Player {
         if self.ui.confirm.is_some() {
             if e.button == MouseButton::Left && matches!(id, "confirmYes" | "confirmNo") {
                 self.act(id, w, cx)
+            }
+            return;
+        }
+        if self.ui.assoc.is_some() {
+            if e.button == MouseButton::Left {
+                self.act(id, w, cx);
             }
             return;
         }

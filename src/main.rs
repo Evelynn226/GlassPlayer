@@ -36,6 +36,7 @@ mod look;
 #[allow(dead_code)]
 mod mpv;
 mod player;
+mod playlists;
 #[allow(dead_code)]
 mod vfg;
 
@@ -139,7 +140,7 @@ struct System {
     status: String,
     warning: String,
     thumb: bool,
-    menu: bool,
+    assoc: Vec<String>,
 }
 struct Player {
     hwnd: isize,
@@ -235,6 +236,7 @@ fn run(dir: PathBuf) -> Result<()> {
         || state["session"]["prefs"]["externalOpen"] != "current"
             && paths.iter().any(|p| {
                 p.is_dir()
+                    || is_playlist(p)
                     || p.extension().is_some_and(|e| {
                         VIDEO.contains(&e.to_string_lossy().to_lowercase().as_str())
                     })
@@ -267,7 +269,7 @@ fn run(dir: PathBuf) -> Result<()> {
     let sys = System {
         installed,
         thumb: shell::enabled(),
-        menu: shell::has_menu(&dir),
+        assoc: shell::registered_extensions(&dir),
         ..Default::default()
     };
     gpui::Application::with_platform(std::rc::Rc::new(
@@ -390,7 +392,10 @@ fn run(dir: PathBuf) -> Result<()> {
                         a.end_scrub(false);
                         a.ui.top = false;
                         a.ui.tip_since = None;
-                        a.ui.tip_show = false
+                        a.ui.tip_show = false;
+                        if !a.closing {
+                            a.save("")
+                        }
                     }
                     cx.notify()
                 })

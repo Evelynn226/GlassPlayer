@@ -21,7 +21,7 @@
 
 ![GlassPlayer in dark mode, playing a video of a sailboat on a lake in the morning light, with mint-green playback controls along the bottom](docs/images/playback.webp)
 
-Drop a video or an entire season into the window. Single-click the video to pause or resume playback, or double-click to toggle fullscreen. In fullscreen, move the pointer to the bottom edge of the screen to reveal the playback controls, and press **Esc** to exit. You can close the player halfway through a video: GlassPlayer remembers your playback position for each file, along with the window’s last size and position.
+Drop a video, an entire season, or a PotPlayer `.dpl` playlist into the window. Single-click the video to pause or resume playback, or double-click to toggle fullscreen. In fullscreen, move the pointer to the bottom edge of the screen to reveal the playback controls, and press **Esc** to exit. GlassPlayer continuously saves playback progress and resumes from your last position when you reopen a video, along with the window’s last size and position.
 
 ## Why I Built It
 
@@ -41,7 +41,7 @@ Drop a video or an entire season into the window. Single-click the video to paus
 
 1. Download the installer from [Releases](https://github.com/Evelynn226/GlassPlayer/releases).
 2. Choose a folder your account can write to, such as `D:\GlassPlayer`. You don’t need administrator privileges or a separate codec pack. If you’re upgrading from an earlier version, close the player first, then install over the existing copy in the same folder. This preserves your settings, playlists, playback history, and downloaded VFG components.
-3. Press **Ctrl + O** to open a video, or drag files or folders into the window. Press **T** to switch audio tracks, select subtitles, or load a local subtitle file.
+3. Press **Ctrl + O** to open a video or playlist, or drag files or folders into the window. Press **T** to switch audio tracks, select subtitles, or load a local subtitle file.
 
 GlassPlayer supports Windows 10 version 2004 (build 19041) or later on x64. Windows 11 and a recent graphics driver are recommended. As of **1.0.0**, GlassPlayer no longer requires the WebView2 Runtime. You don’t need an NVIDIA GPU for standard playback.
 
@@ -53,12 +53,14 @@ GlassPlayer opens to the playlist by default. Use **History (H)** and **Playlist
 
 Click **Add Videos** to append files to the current playlist, or **Add Folder** to create a tab for an entire series. You can select multiple folders at once; each gets its own tab. Scanning runs in the background, and the playlist shows how many videos have been found so far. You can cancel at any time. Click a season name to expand or collapse its nested folders. GlassPlayer remembers which folders are collapsed without changing the playback order. The thin bar below each entry shows your progress, and **Last Played** marks the most recently played video.
 
+**Import playlists.** GlassPlayer supports PotPlayer DPL (`.dpl`), M3U / M3U8 (`.m3u`, `.m3u8`), PLS (`.pls`), XSPF (`.xspf`), Windows Media Playlist WPL (`.wpl`), and ASX (`.asx`, `.wax`, `.wvx`). Drag a playlist into the window, click **Import List** in the playlist header, or select one in the Open or Add Videos dialog. Every playlist gets its own tab in its defined order (numeric order for DPL and PLS, file order for M3U and the XML formats). Cross-folder paths, relative paths, and `file://` URIs are supported, with UTF-8, UTF-16, and the system ANSI encoding. Importing the same file again refreshes its tab. Missing or unreadable entries are skipped and reported, and the original file is never modified. Only entries pointing to local files are imported; remote URLs and HLS stream addresses are skipped.
+
 To open a video in a new window, right-click it or click **⋯** on its entry. Videos opened from File Explorer also open in a new window by default. To change this, go to **Settings → System → Open External Videos** and select **Current Window**. GlassPlayer restores your last playback speed when it restarts.
 
 ![Dark-mode playlist with separate tabs for Mountains and Lakes, Travel Diary, and Short Clips, showing six videos with thumbnails, durations, and codec information](docs/images/playlist.webp)
 
 - **Find a clip.** Turn on **Thumbnails** to find videos by their previews. The playlist reads duration, resolution, frame rate, codec, and file size as needed. Closing a tab removes the folder from the playlist without deleting any files from disk.
-- **Pick up where you left off.** Press **H** to open playback history. Progress is saved by file path, so moving or renaming a file makes it count as a new file. If the saved position is within about two seconds of either the beginning or the end, playback starts from the beginning.
+- **Automatic progress saving and resume.** Enabled by default. Progress is saved every 2.5 seconds during playback, and immediately on pause, completed seeks, switching to another app, or exit. Opening the same file from a playlist or history resumes at the saved position. Turn off **Settings → Seeking → Automatic Saving and Resume** to stop saving new progress and disable automatic resume. Progress is saved by file path, so moving or renaming a file makes it count as a new file. Finished videos, or positions within about two seconds of either end, start from the beginning. When you reopen a playlist, GlassPlayer prefers the most recently watched unfinished entry in that playlist; if there is no usable history, it falls back to the DPL `playname` or the first entry for other formats. When a DPL is imported for the first time and GlassPlayer has no progress for that file yet, its `playtime` is used if the DPL enabled position saving (`saveplaypos=1`); after that, GlassPlayer’s own saved progress takes precedence. Press **H** to open playback history.
 - **Change the playback order.** Use the playback mode button on the bottom bar to switch between sequential playback, repeat playlist, repeat one, and shuffle.
 
 During playback, the right-side panel overlays the video, so opening or closing it doesn’t resize the picture. Press **I** to open the video info card. Drag the card’s lower-right corner or the right-side panel’s lower-left corner to resize both dimensions at once. To adjust just one dimension, drag the inner edge or the bottom edge. Double-click a resize handle to restore the default size. The video info card, playlist, settings, history, audio and subtitle panel, and file browser each remember their own size.
@@ -108,6 +110,7 @@ Press **I** to open the video info card in the upper-left corner. Its frosted ba
 | Common containers | MP4, MKV, WebM, MOV, M4V, AVI, FLV, WMV, TS, M2TS, MPEG, VOB, OGV, RMVB |
 | Video codecs | H.264 / AVC, H.265 / HEVC, VP8, VP9, AV1 |
 | External subtitles | SRT, ASS, SSA, VTT, SUB, IDX, SUP. GlassPlayer can find subtitles with matching filenames automatically, or you can drag them into the player |
+| Playlists | DPL, M3U / M3U8, PLS, XSPF, WPL, ASX / WAX / WVX (local-file entries) |
 
 GlassPlayer prefers D3D11 hardware decoding by default. It can fall back to software decoding when the codec, bit depth, chroma subsampling, or resolution exceeds your GPU’s capabilities. If you encounter display issues, try **D3D11 Copy-Back** or **Software Decoding** under **Settings → Seeking → Playback & Output**.
 
@@ -192,7 +195,7 @@ The components are stored in `Components\VFG-1.3.1` under the installation folde
 
 ## Windows Integration
 
-- **Context menu and default apps.** After installation, right-click a video and choose **Open in GlassPlayer**. On Windows 11, this may appear under **Show more options**. To associate GlassPlayer with file extensions, click **Register and Set as Default App** under **Settings → System**, then confirm in Windows.
+- **Context menu and default apps.** After installation, right-click a video or playlist and choose **Open in GlassPlayer**. On Windows 11, this may appear under **Show more options**. To customize associations by extension, click **Choose Associated Formats…** under **Settings → System**, select the video and playlist formats you want, and click **Confirm Associations**. Those formats appear in the context menu and **Open With** list; then click **Open Default Apps Settings** and confirm the actual default app in Windows.
 - **File Explorer thumbnails.** Enable **Video Thumbnails**, then switch File Explorer to **Medium icons** or **Large icons**. This setting is independent of playlist thumbnails. Turn it off before moving the installation folder to restore the previous thumbnail handler.
 - **Updates and data.** By default, GlassPlayer checks for stable releases on GitHub at startup. When a new version is available, a green dot appears on the Settings button. You decide whether to download and install it. You can disable automatic checks at the bottom of Settings. Preferences, playlists, playback history, and window position are stored in `%LOCALAPPDATA%\GlassPlayer\settings.json` and are kept after uninstalling.
 

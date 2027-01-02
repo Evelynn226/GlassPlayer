@@ -14,6 +14,14 @@ fn key(v: &Value, name: &str) -> String {
         .trim_end_matches('\\')
         .to_lowercase()
 }
+fn tab_key(v: &Value) -> String {
+    let playlist = field(v, "playlist");
+    if playlist.is_empty() {
+        key(v, "root")
+    } else {
+        format!("playlist:{}", key(v, "playlist"))
+    }
+}
 fn merge_fields(target: &mut Value, old: &Value, new: &Value) {
     if old == new {
         return;
@@ -45,22 +53,29 @@ fn merge_list(target: &mut Value, old: &Value, new: &Value, name: &str) {
         *target = new.clone();
         return;
     }
+    let list_key = |v: &Value| {
+        if name == "root" {
+            tab_key(v)
+        } else {
+            key(v, name)
+        }
+    };
     let index = |v: &[Value]| {
         v.iter()
             .enumerate()
-            .map(|(i, x)| (key(x, name), i))
+            .map(|(i, x)| (list_key(x), i))
             .collect::<HashMap<_, _>>()
     };
     let before = index(entries(old));
     let after = index(entries(new));
     let mut result = entries(target).to_vec();
     result.retain(|v| {
-        let k = key(v, name);
+        let k = list_key(v);
         !before.contains_key(&k) || after.contains_key(&k)
     });
     let existing = index(&result);
     for v in entries(new) {
-        let k = key(v, name);
+        let k = list_key(v);
         let prev = before.get(&k).map(|i| &old[*i]).unwrap_or(&Value::Null);
         if prev == v {
             continue;
@@ -108,10 +123,8 @@ fn merge(out: &mut Value, old: &Value, new: &Value, edited: &str) {
     } else {
         &*out
     };
-    let selected = key(
-        &selected["tabs"][selected["selectedTab"].as_u64().unwrap_or(0) as usize],
-        "root",
-    );
+    let selected =
+        tab_key(&selected["tabs"][selected["selectedTab"].as_u64().unwrap_or(0) as usize]);
     // Opening settings can pull a newer launch preference from another window.
     // A later progress tick must never write that snapshot back as a user edit.
     let shared = SHARED.map(|k| (k, out["prefs"][k].clone()));
@@ -140,7 +153,7 @@ fn merge(out: &mut Value, old: &Value, new: &Value, edited: &str) {
     out["selectedTab"] = json!(
         entries(&out["tabs"])
             .iter()
-            .position(|tab| key(tab, "root") == selected)
+            .position(|tab| tab_key(tab) == selected)
             .unwrap_or(0)
     );
 }
@@ -205,6 +218,21 @@ mod tests {
         merge(&mut disk, &stale, &stale, "externalOpen");
         assert_eq!(disk["prefs"]["externalOpen"], "current");
         assert_eq!(disk["prefs"]["startupPanel"], "queue");
+    }
+    #[test]
+    fn playlist_tabs_keep_a_distinct_identity_from_the_temporary_list() {
+        let old = json!({"tabs":[{"root":"","items":["temp"]}],"selectedTab":0});
+        let mut disk = old.clone();
+        let mut new = old.clone();
+        new["tabs"].as_array_mut().unwrap().push(json!({
+            "root":"","playlist":"D:\\列表\\节目.dpl","items":["10.mp4","2.mp4"],"expanded":[]
+        }));
+        new["selectedTab"] = json!(1);
+        merge(&mut disk, &old, &new, "");
+        assert_eq!(disk["tabs"][0]["items"], json!(["temp"]));
+        assert_eq!(disk["tabs"][1]["playlist"], "D:\\列表\\节目.dpl");
+        assert_eq!(disk["tabs"][1]["items"], json!(["10.mp4", "2.mp4"]));
+        assert_eq!(disk["selectedTab"], 1);
     }
     #[test]
     fn older_window_does_not_resurrect_history() {
