@@ -269,20 +269,11 @@ impl Player {
             if playlist.entries.is_empty() {
                 continue;
             }
-            let preferred = playlist
-                .last_played
-                .clone()
-                .unwrap_or_else(|| playlist.entries[0].clone());
-            let known = self
-                .lib
-                .history
-                .iter()
-                .any(|h| key(&h.path) == key(&preferred));
-            let hint = if !known && self.lib.prefs["resume"] == true {
-                playlist.resume
-            } else {
-                None
-            };
+            let (preferred, hint) = self.lib.playlist_start(
+                &playlist.entries,
+                playlist.last_played.as_deref(),
+                playlist.resume,
+            );
             if append {
                 let tab = &mut self.lib.tabs[self.lib.sel];
                 let before = tab.items.len();

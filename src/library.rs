@@ -242,6 +242,37 @@ impl Library {
             .find(|h| key(&h.path) == key(path) && h.resumable())
             .map(|h| h.pos)
     }
+    pub fn playlist_start(
+        &self,
+        entries: &[String],
+        last_played: Option<&str>,
+        hint: Option<f64>,
+    ) -> (String, Option<f64>) {
+        let Some(first) = entries.first() else {
+            return (String::new(), None);
+        };
+        if self.prefs["resume"] == true {
+            for h in &self.history {
+                if !h.resumable() {
+                    continue;
+                }
+                if let Some(entry) = entries.iter().find(|entry| key(entry) == key(&h.path)) {
+                    return (entry.clone(), None);
+                }
+            }
+        }
+        let preferred = last_played
+            .filter(|p| entries.iter().any(|entry| key(entry) == key(p)))
+            .map(|p| p.to_owned())
+            .unwrap_or_else(|| first.clone());
+        let known = self.history.iter().any(|h| key(&h.path) == key(&preferred));
+        let hint = if self.prefs["resume"] == true && !known {
+            hint
+        } else {
+            None
+        };
+        (preferred, hint)
+    }
     pub fn remove_tab(&mut self) {
         if self.sel == 0 {
             self.tabs[0].items.clear()
@@ -327,6 +358,62 @@ mod tests {
         seen.duration = 0.;
         seen.pos = 12.;
         assert!(seen.resumable());
+    }
+    #[test]
+    fn playlist_start_resumes_latest_unfinished_history_entry() {
+        let entries = vec![r"D:\节目\01.mp4".to_string(), r"D:\节目\02.mp4".to_string()];
+        let seen = |path: &str, pos: f64, opened: u64, finished: bool| Seen {
+            path: path.into(),
+            pos,
+            duration: 100.,
+            opened,
+            finished,
+        };
+        let mut lib = Library::new(PathBuf::new(), json!({}), true);
+        assert_eq!(
+            lib.playlist_start(&entries, Some(entries[1].as_str()), Some(5.)),
+            (entries[1].clone(), Some(5.))
+        );
+        lib.history = vec![
+            seen(&entries[1], 42., 2, false),
+            seen(&entries[0], 10., 1, false),
+        ];
+        assert_eq!(
+            lib.playlist_start(&entries, Some(entries[0].as_str()), Some(5.)),
+            (entries[1].clone(), None)
+        );
+        assert_eq!(lib.resume_at(&entries[1]), Some(42.));
+        lib.history = vec![
+            seen(&entries[0], 10., 2, false),
+            seen(&entries[1], 42., 1, false),
+        ];
+        assert_eq!(
+            lib.playlist_start(&entries, None, None),
+            (entries[0].clone(), None)
+        );
+        lib.history = vec![
+            seen(&entries[1], 100., 2, true),
+            seen(&entries[0], 10., 1, false),
+        ];
+        assert_eq!(
+            lib.playlist_start(&entries, Some(entries[1].as_str()), Some(5.)),
+            (entries[0].clone(), None)
+        );
+        lib.history = vec![seen(&entries[1], 1.5, 2, false)];
+        assert_eq!(
+            lib.playlist_start(&entries, Some(entries[1].as_str()), Some(5.)),
+            (entries[1].clone(), None)
+        );
+        lib.prefs["resume"] = json!(false);
+        assert_eq!(
+            lib.playlist_start(&entries, Some(entries[1].as_str()), Some(5.)),
+            (entries[1].clone(), None)
+        );
+        lib.history.clear();
+        assert_eq!(
+            lib.playlist_start(&entries, None, None),
+            (entries[0].clone(), None)
+        );
     }
     #[test]
     fn playlist_tabs_have_their_own_identity() {
