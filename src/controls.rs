@@ -537,7 +537,9 @@ impl Player {
                 if self.media.ended {
                     self.play(self.media.path.clone(), Some(0.), false, w)
                 } else if self.media.loaded {
-                    self.save("");
+                    if self.lib.autosave() {
+                        self.save("");
+                    }
                     self.send(json!({"op":"pause"}))
                 } else if let Some(f) = self
                     .lib

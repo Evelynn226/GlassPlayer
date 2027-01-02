@@ -42,6 +42,9 @@ impl Player {
         self.send(json!({"op":"quit"}));
     }
     fn remember(&mut self) {
+        if !self.lib.autosave() {
+            return;
+        }
         let m = &self.media;
         if m.loaded
             && let Some(h) = self
@@ -175,7 +178,7 @@ impl Player {
             self.seek(t, fast, 0.)
         }
         // Keep the intended destination even if playback is interrupted before the next tick.
-        if self.media.loaded {
+        if self.media.loaded && self.lib.autosave() {
             self.save("");
         }
     }
@@ -385,12 +388,17 @@ impl Player {
         let advance = end && !m.ended;
         m.ended = end;
         m.tick = v;
-        self.dirty = true;
-        self.remember();
+        let autosave = self.lib.autosave();
+        if autosave {
+            self.dirty = true;
+            self.remember();
+        }
         if advance {
-            self.save("");
+            if autosave {
+                self.save("");
+            }
             self.skip(1, true, w)
-        } else if paused_changed {
+        } else if paused_changed && autosave {
             self.save("");
         }
         !self.ui.full || self.ui.visible() || self.ui.info
@@ -627,17 +635,7 @@ impl Player {
                         }
                         m.loaded = true;
                         m.opened = now();
-                        self.lib.history.retain(|h| key(&h.path) != key(&m.path));
-                        self.lib.history.insert(
-                            0,
-                            Seen {
-                                path: m.path.clone(),
-                                opened: m.opened,
-                                pos: m.pos,
-                                duration: m.dur,
-                                finished: false,
-                            },
-                        );
+                        self.lib.record_opened(&m.path, m.opened, m.pos, m.dur);
                         let tracks = std::mem::take(&mut m.restore_tracks);
                         for s in &self.media.subtitles {
                             self.send(json!({"op":"subfile","value":s}))

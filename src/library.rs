@@ -233,8 +233,41 @@ impl Library {
     pub fn list(&self) -> &[String] {
         &self.tabs[self.playing.unwrap_or(self.sel)].items
     }
+    pub fn autosave(&self) -> bool {
+        self.prefs["resume"] == true
+    }
+    pub fn record_opened(&mut self, path: &str, opened: u64, pos: f64, duration: f64) {
+        if self.autosave() {
+            self.history.retain(|h| key(&h.path) != key(path));
+            self.history.insert(
+                0,
+                Seen {
+                    path: path.to_owned(),
+                    opened,
+                    pos,
+                    duration,
+                    finished: false,
+                },
+            );
+        } else if let Some(index) = self.history.iter().position(|h| key(&h.path) == key(path)) {
+            let mut entry = self.history.remove(index);
+            entry.opened = opened;
+            self.history.insert(0, entry);
+        } else {
+            self.history.insert(
+                0,
+                Seen {
+                    path: path.to_owned(),
+                    opened,
+                    pos: 0.,
+                    duration,
+                    finished: false,
+                },
+            );
+        }
+    }
     pub fn resume_at(&self, path: &str) -> Option<f64> {
-        if self.prefs["resume"] != true {
+        if !self.autosave() {
             return None;
         }
         self.history
@@ -251,7 +284,7 @@ impl Library {
         let Some(first) = entries.first() else {
             return (String::new(), None);
         };
-        if self.prefs["resume"] == true {
+        if self.autosave() {
             for h in &self.history {
                 if !h.resumable() {
                     continue;
@@ -266,7 +299,7 @@ impl Library {
             .map(|p| p.to_owned())
             .unwrap_or_else(|| first.clone());
         let known = self.history.iter().any(|h| key(&h.path) == key(&preferred));
-        let hint = if self.prefs["resume"] == true && !known {
+        let hint = if self.autosave() && !known {
             hint
         } else {
             None
@@ -358,6 +391,32 @@ mod tests {
         seen.duration = 0.;
         seen.pos = 12.;
         assert!(seen.resumable());
+    }
+    #[test]
+    fn autosave_defaults_on_and_preserves_old_progress_when_disabled() {
+        let mut lib = Library::new(PathBuf::new(), json!({}), true);
+        assert!(lib.autosave());
+        assert_eq!(defaults()["resume"], json!(true));
+        let first = r"D:\节目\01.mp4";
+        let second = r"D:\节目\02.mp4";
+        lib.record_opened(first, 1, 12., 100.);
+        assert_eq!(lib.history[0].pos, 12.);
+        lib.prefs["resume"] = json!(false);
+        assert!(!lib.autosave());
+        lib.record_opened(first, 2, 50., 100.);
+        assert_eq!(lib.history.len(), 1);
+        assert_eq!(lib.history[0].opened, 2);
+        assert_eq!(lib.history[0].pos, 12.);
+        lib.record_opened(second, 3, 30., 100.);
+        assert_eq!(lib.history[0].path, second);
+        assert_eq!(lib.history[0].pos, 0.);
+        assert_eq!(lib.history.len(), 2);
+        assert_eq!(lib.resume_at(first), None);
+        lib.prefs["resume"] = json!(true);
+        lib.record_opened(first, 4, 55., 100.);
+        assert_eq!(lib.history.len(), 2);
+        assert_eq!(lib.history[0].path, first);
+        assert_eq!(lib.history[0].pos, 55.);
     }
     #[test]
     fn playlist_start_resumes_latest_unfinished_history_entry() {
