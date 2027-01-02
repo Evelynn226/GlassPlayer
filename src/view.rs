@@ -650,7 +650,7 @@ impl Player {
             b.zone(btn, "open", "打开视频  Ctrl+O");
             b.text(
                 [cx - 130., cy + 82., 260., 28.],
-                "或拖入视频和文件夹",
+                "或拖入视频、文件夹和播放列表",
                 b.fs - 1.,
                 b.soft,
                 0,

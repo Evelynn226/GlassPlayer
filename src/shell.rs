@@ -83,8 +83,18 @@ pub fn unregister_owned(dir: &Path) -> Result<()> {
 
 const CAP: &str = r"Software\GlassPlayer\Capabilities";
 const APPS: &str = r"Software\RegisteredApplications";
+const PROG_ID: &str = "GlassPlayer.Video";
+const PLAYLIST_PROG_ID: &str = "GlassPlayer.Playlist";
 const PROG: &str = r"Software\Classes\GlassPlayer.Video";
+const PLAYLIST_PROG: &str = r"Software\Classes\GlassPlayer.Playlist";
 const APP: &str = r"Software\Classes\Applications\GlassPlayer.exe";
+fn prog_id(ext: &str) -> &'static str {
+    if crate::PLAYLIST.contains(&ext) {
+        PLAYLIST_PROG_ID
+    } else {
+        PROG_ID
+    }
+}
 fn verb(ext: &str) -> String {
     format!(r"Software\Classes\SystemFileAssociations\.{ext}\shell\GlassPlayer")
 }
@@ -97,11 +107,10 @@ fn owns(root: &RegKey, key: &str, dir: &Path) -> bool {
         .is_ok_and(|v| v.eq_ignore_ascii_case(&open_command(dir)))
 }
 pub fn has_menu(dir: &Path) -> bool {
-    owns(
-        &RegKey::predef(HKEY_CURRENT_USER),
-        &format!(r"{}\command", verb("mp4")),
-        dir,
-    )
+    let root = RegKey::predef(HKEY_CURRENT_USER);
+    std::iter::once("mp4")
+        .chain(crate::PLAYLIST.iter().copied())
+        .all(|ext| owns(&root, &format!(r"{}\command", verb(ext)), dir))
 }
 pub fn default_apps() -> Result<()> {
     let rc = unsafe {
@@ -146,23 +155,29 @@ fn associations(root: &RegKey, dir: &Path, menu: Option<bool>) -> Result<()> {
     let icon = format!(r#""{}",0"#, dir.join("GlassPlayer.exe").display());
     let set =
         |path: &str, name: &str, value: &str| root.create_subkey(path)?.0.set_value(name, &value);
-    let ours = owns(root, &format!(r"{PROG}\shell\open\command"), dir);
+    let ours = owns(root, &format!(r"{PROG}\shell\open\command"), dir)
+        || owns(root, &format!(r"{PLAYLIST_PROG}\shell\open\command"), dir);
     if let Some(show) = menu {
         root.create_subkey(CAP)?
             .0
             .set_value("GlassPlayerMenu", &u32::from(show))?;
-        set(PROG, "", "GlassPlayer 视频")?;
-        set(&format!(r"{PROG}\DefaultIcon"), "", &icon)?;
-        for k in [PROG, APP] {
+        for (k, label) in [
+            (PROG, "GlassPlayer 视频"),
+            (PLAYLIST_PROG, "GlassPlayer 播放列表"),
+        ] {
+            set(k, "", label)?;
+            set(&format!(r"{k}\DefaultIcon"), "", &icon)?;
             set(&format!(r"{k}\shell\open\command"), "", &cmd)?;
         }
+        set(&format!(r"{APP}\shell\open\command"), "", &cmd)?;
         set(APP, "FriendlyAppName", "GlassPlayer")?;
         set(CAP, "ApplicationName", "GlassPlayer")?;
         set(CAP, "ApplicationDescription", "本地视频播放器")?;
         set(CAP, "ApplicationIcon", &icon)?;
         set(APPS, "GlassPlayer", CAP)?;
     }
-    for ext in crate::VIDEO {
+    for ext in crate::VIDEO.iter().chain(crate::PLAYLIST.iter()).copied() {
+        let id = prog_id(ext);
         let key = verb(ext);
         if menu == Some(true) {
             set(&key, "", "在 GlassPlayer 中打开")?;
@@ -173,15 +188,11 @@ fn associations(root: &RegKey, dir: &Path, menu: Option<bool>) -> Result<()> {
         }
         let list = format!(r"Software\Classes\.{ext}\OpenWithProgids");
         if menu.is_some() {
-            set(
-                &format!(r"{CAP}\FileAssociations"),
-                &format!(".{ext}"),
-                "GlassPlayer.Video",
-            )?;
+            set(&format!(r"{CAP}\FileAssociations"), &format!(".{ext}"), id)?;
             set(&format!(r"{APP}\SupportedTypes"), &format!(".{ext}"), "")?;
-            set(&list, "GlassPlayer.Video", "")?;
+            set(&list, id, "")?;
         } else if ours && let Ok(k) = root.open_subkey_with_flags(list, KEY_WRITE) {
-            let _ = k.delete_value("GlassPlayer.Video");
+            let _ = k.delete_value(id);
         }
     }
     if menu.is_none() && ours {
@@ -197,7 +208,11 @@ fn associations(root: &RegKey, dir: &Path, menu: Option<bool>) -> Result<()> {
         if root.open_subkey(CAP).is_ok() {
             root.delete_subkey_all(CAP)?;
         }
-        root.delete_subkey_all(PROG)?;
+        for k in [PROG, PLAYLIST_PROG] {
+            if owns(root, &format!(r"{k}\shell\open\command"), dir) {
+                root.delete_subkey_all(k)?;
+            }
+        }
     }
     Ok(())
 }
@@ -211,18 +226,66 @@ mod tests {
         let root = user.create_subkey(&name).unwrap().0;
         let ext = root.create_subkey(r"Software\Classes\.webm").unwrap().0;
         ext.set_value("", &"existing").unwrap();
+        let dpl = root.create_subkey(r"Software\Classes\.dpl").unwrap().0;
+        dpl.set_value("", &"existing-dpl").unwrap();
         let dir = Path::new(r"D:\Player 测试");
         let k = format!(r"{}\command", verb("webm"));
         associations(&root, dir, Some(true)).unwrap();
         assert!(owns(&root, &k, dir));
+        let cap = root
+            .open_subkey(format!(r"{CAP}\FileAssociations"))
+            .unwrap();
+        let supported = root.open_subkey(format!(r"{APP}\SupportedTypes")).unwrap();
+        for playlist_ext in crate::PLAYLIST {
+            let dotted = format!(".{playlist_ext}");
+            let verb_command = format!(r"{}\command", verb(playlist_ext));
+            assert!(owns(&root, &verb_command, dir));
+            assert_eq!(
+                cap.get_value::<String, _>(&dotted).unwrap(),
+                "GlassPlayer.Playlist"
+            );
+            assert_eq!(supported.get_value::<String, _>(&dotted).unwrap(), "");
+            assert!(
+                root.open_subkey(format!(r"Software\Classes\.{playlist_ext}\OpenWithProgids"))
+                    .unwrap()
+                    .get_value::<String, _>("GlassPlayer.Playlist")
+                    .is_ok()
+            );
+        }
+        assert!(root.open_subkey(PLAYLIST_PROG).is_ok());
         associations(&root, Path::new(r"D:\Other"), None).unwrap();
         assert!(owns(&root, &k, dir));
+        for playlist_ext in crate::PLAYLIST {
+            assert!(owns(
+                &root,
+                &format!(r"{}\command", verb(playlist_ext)),
+                dir
+            ));
+        }
+        assert!(root.open_subkey(PLAYLIST_PROG).is_ok());
         associations(&root, dir, Some(false)).unwrap();
         assert!(!owns(&root, &k, dir));
+        for playlist_ext in crate::PLAYLIST {
+            assert!(!owns(
+                &root,
+                &format!(r"{}\command", verb(playlist_ext)),
+                dir
+            ));
+        }
         assert!(root.open_subkey(CAP).is_ok());
         associations(&root, dir, None).unwrap();
         assert!(root.open_subkey(PROG).is_err());
+        assert!(root.open_subkey(PLAYLIST_PROG).is_err());
+        for playlist_ext in crate::PLAYLIST {
+            assert!(
+                root.open_subkey(format!(r"Software\Classes\.{playlist_ext}\OpenWithProgids"))
+                    .map_or(true, |k| k
+                        .get_value::<String, _>("GlassPlayer.Playlist")
+                        .is_err())
+            );
+        }
         assert_eq!(ext.get_value::<String, _>("").unwrap(), "existing");
+        assert_eq!(dpl.get_value::<String, _>("").unwrap(), "existing-dpl");
         user.delete_subkey_all(&name).unwrap();
     }
 }

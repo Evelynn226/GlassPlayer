@@ -1,4 +1,4 @@
-use super::{PathBuf, Result, SUB, VIDEO};
+use super::{PLAYLIST, PathBuf, Result, SUB, VIDEO};
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM},
@@ -14,9 +14,12 @@ pub fn select(path: &str, mode: &str) -> Result<Vec<PathBuf>> {
         let picker = rfd::FileDialog::new().set_directory(path);
         let files = if mode == "sub" {
             picker.add_filter("字幕", SUB).pick_file().map(|s| vec![s])
+        } else if mode == "playlist" {
+            picker.add_filter("播放列表", PLAYLIST).pick_files()
         } else {
             picker
                 .add_filter("视频", VIDEO)
+                .add_filter("播放列表", PLAYLIST)
                 .add_filter("所有文件", &["*"])
                 .pick_files()
         };

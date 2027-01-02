@@ -36,6 +36,7 @@ mod look;
 #[allow(dead_code)]
 mod mpv;
 mod player;
+mod playlists;
 #[allow(dead_code)]
 mod vfg;
 
@@ -235,6 +236,7 @@ fn run(dir: PathBuf) -> Result<()> {
         || state["session"]["prefs"]["externalOpen"] != "current"
             && paths.iter().any(|p| {
                 p.is_dir()
+                    || is_playlist(p)
                     || p.extension().is_some_and(|e| {
                         VIDEO.contains(&e.to_string_lossy().to_lowercase().as_str())
                     })
@@ -390,7 +392,10 @@ fn run(dir: PathBuf) -> Result<()> {
                         a.end_scrub(false);
                         a.ui.top = false;
                         a.ui.tip_since = None;
-                        a.ui.tip_show = false
+                        a.ui.tip_show = false;
+                        if !a.closing {
+                            a.save("")
+                        }
                     }
                     cx.notify()
                 })

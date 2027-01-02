@@ -234,7 +234,7 @@ impl Player {
         let mode = self.browser.mode.clone();
         self.panel(match mode.as_str() {
             "sub" => "tracks",
-            "append" | "folder" => "queue",
+            "playlist" | "append" | "folder" => "queue",
             _ => "",
         });
         self.scan(files, matches!(mode.as_str(), "append" | "folder"))
@@ -491,6 +491,7 @@ impl Player {
                 if self.media.ended {
                     self.play(self.media.path.clone(), Some(0.), false, w)
                 } else if self.media.loaded {
+                    self.save("");
                     self.send(json!({"op":"pause"}))
                 } else if let Some(f) = self
                     .lib
@@ -508,6 +509,12 @@ impl Player {
             "stop" => self.stop(w),
             "mute" | "nextFrame" | "prevFrame" | "audio" | "sub" => {
                 self.send(json!({"op":op,"value":arg}))
+            }
+            "importPlaylist" => {
+                self.browser.mode = "playlist".into();
+                self.browser.selected.clear();
+                self.browser.dir = Value::Null;
+                self.choose()
             }
             "open" | "append" | "folder" | "subfile" => {
                 let path = if self.media.path.is_empty() {
@@ -595,6 +602,8 @@ impl Player {
                             format!("tab:{i}"),
                             if i == 0 {
                                 "临时列表".into()
+                            } else if !t.playlist.is_empty() {
+                                name(&t.playlist).to_owned()
                             } else {
                                 t.root.clone()
                             },
