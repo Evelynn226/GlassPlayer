@@ -167,7 +167,6 @@ impl Player {
                 "toggle" => {
                     let enabled = match k {
                         "thumb" => sys.thumb,
-                        "menu" => sys.menu,
                         _ => p[k] == true,
                     };
                     b.bg(
@@ -427,10 +426,18 @@ impl Player {
                 rows!(
                     ("title", "资源管理器", ""),
                     ("choice", "外部视频打开方式", "externalOpen"),
-                    ("toggle", "在 GlassPlayer 中打开", "menu"),
-                    ("button", "注册并设置默认应用", "defaults"),
+                    ("button", "选择关联格式…", "assocOpen"),
+                    (
+                        "note",
+                        &format!(
+                            "当前已关联 {} 种格式。\n确认后可在右键菜单和「打开方式」中选择 GlassPlayer。",
+                            sys.assoc.len()
+                        ),
+                        ""
+                    ),
+                    ("button", "打开默认应用设置", "defaults"),
                     ("toggle", "视频缩略图", "thumb"),
-                    ("note", "默认播放器由你在 Windows 设置中选择。", ""),
+                    ("note", "实际默认程序由 Windows 设置选择。", ""),
                     ("button", "撤销系统集成", "unregister"),
                     ("title", "GlassPlayer  1.1.0", ""),
                     ("toggle", "启动时自动检查更新", "autoUpdate"),

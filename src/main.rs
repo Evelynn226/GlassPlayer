@@ -140,7 +140,7 @@ struct System {
     status: String,
     warning: String,
     thumb: bool,
-    menu: bool,
+    assoc: Vec<String>,
 }
 struct Player {
     hwnd: isize,
@@ -269,7 +269,7 @@ fn run(dir: PathBuf) -> Result<()> {
     let sys = System {
         installed,
         thumb: shell::enabled(),
-        menu: shell::has_menu(&dir),
+        assoc: shell::registered_extensions(&dir),
         ..Default::default()
     };
     gpui::Application::with_platform(std::rc::Rc::new(

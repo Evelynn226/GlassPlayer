@@ -195,7 +195,7 @@ The components are stored in `Components\VFG-1.3.1` under the installation folde
 
 ## Windows Integration
 
-- **Context menu and default apps.** After installation, right-click a video and choose **Open in GlassPlayer**. On Windows 11, this may appear under **Show more options**. To associate GlassPlayer with file extensions, click **Register and Set as Default App** under **Settings → System**, then confirm in Windows.
+- **Context menu and default apps.** After installation, right-click a video or playlist and choose **Open in GlassPlayer**. On Windows 11, this may appear under **Show more options**. To customize associations by extension, click **Choose Associated Formats…** under **Settings → System**, select the video and playlist formats you want, and click **Confirm Associations**. Those formats appear in the context menu and **Open With** list; then click **Open Default Apps Settings** and confirm the actual default app in Windows.
 - **File Explorer thumbnails.** Enable **Video Thumbnails**, then switch File Explorer to **Medium icons** or **Large icons**. This setting is independent of playlist thumbnails. Turn it off before moving the installation folder to restore the previous thumbnail handler.
 - **Updates and data.** By default, GlassPlayer checks for stable releases on GitHub at startup. When a new version is available, a green dot appears on the Settings button. You decide whether to download and install it. You can disable automatic checks at the bottom of Settings. Preferences, playlists, playback history, and window position are stored in `%LOCALAPPDATA%\GlassPlayer\settings.json` and are kept after uninstalling.
 
